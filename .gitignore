@@ -50,8 +50,11 @@ models/checkpoints/
 # Streamlit
 .streamlit/
 
-# Reportes generados
-reports/figures/*.png
-reports/figures/*.pdf
-
-notebooks_other_member
+# Artefactos de LaTeX
+reports/final/*.aux
+reports/final/*.log
+reports/final/*.out
+reports/final/*.fls
+reports/final/*.fdb_latexmk
+reports/final/*.bbl
+reports/final/*.blg

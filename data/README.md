@@ -1,63 +1,55 @@
-# Datos del Proyecto
+# Datos del proyecto
 
-## Estructura
+Los datos **no se versionan** (tamaño y licencia). Solo se versionan los CSV de `data/annotations/`.
 
 ```
 data/
-├── raw/            # Imágenes originales — NO modificar
-├── processed/      # Imágenes preprocesadas (224x224, normalizadas)
-├── external/       # Dataset de Kaggle
-└── annotations/    # Archivos CSV con etiquetas
-    ├── labels.csv
-    └── labels_own.csv
+├── external/       FruitNet (Kaggle): Good Quality_Fruits, Bad Quality_Fruits, Mixed Qualit_Fruits
+├── raw/            conjunto propio: <Fruta>/<Good|Regular|Bad>/*.jpg (ver "Fuentes")
+├── processed/      manifests y artefactos de la fase 3 (generados)
+└── annotations/    labels.csv (etiquetas por imagen) y labels_own.csv (plantilla de anotación propia)
 ```
 
-## Fuentes de datos
+## Fuentes
 
-### 1. Dataset principal — Kaggle
-**Fruit Quality Classification**  
-URL: https://www.kaggle.com/datasets/ryandpark/fruit-quality-classification
+| Fuente | Imágenes en `labels.csv` | Descripción |
+|---|---|---|
+| **Kaggle** (`ryandpark/fruit-quality-classification`) | 18 452 en `labels.csv` (Premium 10 596, Estándar 1068, Descarte 6788) | Seis especies (manzana, banano, guayaba, lima, naranja, granada) en carpetas Good, Regular y Bad con una fruta por foto. Su estructura de carpetas coincide con la de FruitNet (Meshram y Patil, 2022), que se cita como referencia del dataset; la licencia debe consultarse en la página de Kaggle. La carpeta Mixed (varias frutas por foto) **no** forma una clase y no está en `labels.csv` |
+| **Conjunto propio** (`data/raw/`) | 6859 (Premium 1201, Estándar 4612, Descarte 1046) | Misma estructura de carpetas Good, Regular y Bad por fruta |
 
-**Instrucciones de descarga:**
+Descarga de FruitNet: <https://www.kaggle.com/datasets/ryandpark/fruit-quality-classification>
+
 ```bash
-# Requiere kaggle CLI configurado
 kaggle datasets download -d ryandpark/fruit-quality-classification
 unzip fruit-quality-classification.zip -d data/external/
 ```
 
-### 2. Imágenes propias recolectadas por el grupo
+**Procedencia del conjunto propio.** El repositorio no registra cuántas fotos aportó cada integrante, el dispositivo ni el protocolo de captura. Por eso se trata como una fuente de dominio distinto y se evalúa por separado. Para futuras capturas se adopta este protocolo: fruta aislada sobre fondo simple, luz natural difusa, una fruta por foto, sin personas, permiso verbal del vendedor, y eliminación de metadatos con `src/data/privacy.py` antes de compartir (`sanitize_folder`).
 
-Cada imagen en `data/raw/` debe seguir el esquema de nombre:
-```
-{fruta}_{calidad}_{tamaño}_{id_grupo}_{numero}.jpg
-# Ejemplo: manzana_premium_grande_G1_001.jpg
-```
+## Formato de `annotations/labels.csv`
 
-### 3. Formato del archivo de anotaciones `annotations/labels.csv`
+| Campo | Descripción |
+|---|---|
+| `path` | Ruta relativa a la raíz del proyecto (se resuelve con `src/data/paths.py`, que tolera rutas de Windows y nombres con acentos) |
+| `quality` | Premium, Estándar o Descarte |
+| `quality_idx` | 0, 1, 2 en el orden anterior |
+| `fruit` | Especie (Apple, Banana, Guava, Lime, Orange, Pomegranate) |
+| `source` | `kaggle` o `propio` |
 
-| Campo | Descripción | Valores posibles |
-|-------|-------------|-----------------|
-| `filename` | Nombre del archivo | string |
-| `fruit_type` | Tipo de fruta/verdura | manzana, tomate, papa, ... |
-| `quality` | Clase de calidad | Premium, Estándar, Descarte |
-| `size` | Estimación de tamaño | Pequeño, Mediano, Grande |
-| `source` | Origen de la imagen | kaggle, propio |
-| `annotator` | Quien realizó la anotación | string |
+## Criterios de etiquetado de calidad
 
-## Criterios de etiquetado
+| Clase | Carpeta de origen | Criterio visual (guía de anotación) |
+|---|---|---|
+| **Premium** | Good | Sin defectos visibles, color uniforme, forma regular |
+| **Estándar** | Regular | Defectos menores (manchas pequeñas, color irregular), apta para consumo |
+| **Descarte** | Bad | Deterioro visible: moho, podredumbre, golpes severos |
 
-### Clase de calidad
-| Clase | Descripción |
-|-------|-------------|
-| **Premium** | Sin defectos visibles, color uniforme, forma regular |
-| **Estándar** | Defectos menores (manchas pequeñas), apta para consumo |
-| **Descarte** | Deterioro visible, golpes severos, podredumbre |
+Las etiquetas son las de cada carpeta de origen; el repositorio no documenta cómo se asignaron las de Regular. No hay doble anotación ni medida de acuerdo entre anotadores, de modo que el ruido de etiqueta no está cuantificado (ver `docs/AUDITORIA_Y_CORRECCIONES.md`, limitación 4).
 
-### Clase de tamaño
-| Clase | Descripción aproximada |
-|-------|----------------------|
-| **Pequeño** | Diámetro < 5 cm (en imagen normalizada) |
-| **Mediano** | Diámetro 5–8 cm |
-| **Grande** | Diámetro > 8 cm |
+## Clases de tamaño
 
-> **Nota:** Los datos originales de Kaggle NO se suben al repositorio por tamaño. Solo se sube `labels.csv`.
+El tamaño **no** se anota: se calcula. Se segmenta la fruta (Otsu + morfología), se toma el diámetro del círculo de igual área y se divide entre la diagonal de la imagen para hacerlo invariante a la resolución. Los terciles del conjunto de entrenamiento (`q33 = 0,245`, `q66 = 0,372`) definen Pequeño, Mediano y Grande. Es una fracción del encuadre, no una medida en centímetros.
+
+## Partición
+
+70/15/15 por **grupos de casi-duplicados** (hash perceptual dHash, distancia de Hamming ≤ 5) y estratificada por clase, con semilla 42. Antes se limita a 400 imágenes por especie y clase para evitar que la granada domine Premium. Ningún grupo aparece en dos particiones.

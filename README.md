@@ -1,212 +1,77 @@
-# 🍎 FruitVision: Sistema de Clasificación de Calidad de Frutas y Verduras
+# FruitVision: clasificación de calidad y tamaño de frutas
 
 [![Python](https://img.shields.io/badge/Python-3.10+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![CRISP-DM](https://img.shields.io/badge/Methodology-CRISP--DM-orange.svg)]()
-[![Universidad Icesi](https://img.shields.io/badge/Universidad-Icesi-red.svg)]()
+[![Tests](https://img.shields.io/badge/tests-pytest-informational.svg)](tests/)
 
-> Proyecto Final — Algoritmos y Programación III · Semestre 2026-1  
-> Facultad de Ingeniería, Diseño y Ciencias Aplicadas · Departamento de Computación y Sistemas Inteligentes
+Proyecto final de Algoritmos y Programación III (Universidad Icesi, 2026-1). A partir de la foto de una fruta individual, el sistema predice su **calidad** (Premium, Estándar, Descarte) y su **tamaño** (Pequeño, Mediano, Grande), y se abstiene ("No seguro") cuando su confianza es baja.
 
----
+**Autores:** Juan José Gordillo Córdoba ([@juanjgc0609](https://github.com/juanjgc0609)), Sebastián Jiménez Galvis y Juan Pablo Zambrano Cortez.
 
-## 📋 Descripción
+## Resultados (conjunto de prueba, n = 1076, sin fuga de casi-duplicados)
 
-Sistema automático de clasificación de calidad de frutas y verduras basado en visión por computadora. A partir de una imagen estática o captura en tiempo real, el sistema predice:
+| Modelo | Características / arquitectura | Accuracy | F1-macro |
+|---|---|---|---|
+| Línea base (clase mayoritaria) | n. a. | 0,328 | 0,165 |
+| Random Forest | HOG + histograma HSV, GridSearchCV k = 5 | 0,886 | 0,886 |
+| **XGBoost** | HOG + histograma HSV, GridSearchCV k = 5 | **0,905** | **0,905** |
+| CNN desde cero | 3 bloques Conv-BN-Pool, GAP, Dense, Dropout (≈111 mil parámetros) | 0,886 | 0,886 |
 
-- **Clase de calidad** (Premium / Estándar / Descarte)
-- **Estimación de tamaño** (Pequeño / Mediano / Grande)
+Recall de Descarte con XGBoost: 0,935. Los errores se concentran en clases adyacentes (72 de 102). Por fuente, XGBoost obtiene accuracy 0,880 en imágenes de Kaggle y 0,951 en el conjunto propio, pero esa diferencia no debe leerse como generalización: ver las limitaciones en [`docs/AUDITORIA_Y_CORRECCIONES.md`](docs/AUDITORIA_Y_CORRECCIONES.md). Todas las cifras salen de las salidas guardadas de los notebooks (`reports/figures/report_numbers.json`).
 
-El sistema fue desarrollado aplicando la metodología **CRISP-DM** y combinando modelos de machine learning tradicional con redes neuronales convolucionales (CNN).
+## Dónde está cada cosa (organización por fases de CRISP-DM)
 
----
+| Fase | Notebook / código | Qué contiene |
+|---|---|---|
+| 1. Comprensión del negocio | `notebooks/1_business_understanding/` | Problema, objetivos, criterios de éxito, riesgos, diagrama CRISP-DM |
+| 2. Comprensión de los datos | `notebooks/2_data_understanding/EDA.ipynb` | Inventario, desbalance, calidad de imagen, pruebas estadísticas, domain shift |
+| 3. Preparación | `notebooks/3_data_preparation/preprocessing.ipynb`, `src/data/` | Cap por fruta × clase, casi-duplicados (dHash), partición agrupada 70/15/15, tamaño por segmentación, recortes de Mixed |
+| 4. Modelado | `notebooks/4_modeling/ml_models.ipynb`, `cnn.ipynb`, `src/features/` | Random Forest, XGBoost, CNN, ablation |
+| 5. Evaluación | `notebooks/5_evaluation/model_evaluation.ipynb`, `src/models/metrics.py` | Comparación con la línea base, matrices, errores, desglose por fuente |
+| 6. Despliegue | `src/app/` ([`docs/DESPLIEGUE.md`](docs/DESPLIEGUE.md)) | Aplicación Streamlit con carga de imagen o cámara y abstención por confianza |
 
-## 👥 Integrantes del grupo
+Documentación adicional: [`docs/ETICA_E_IMPACTOS.md`](docs/ETICA_E_IMPACTOS.md) (dilemas, principios, medidas y matriz de impactos), [`docs/MODEL_CARD.md`](docs/MODEL_CARD.md), [`docs/AUDITORIA_Y_CORRECCIONES.md`](docs/AUDITORIA_Y_CORRECCIONES.md) (hallazgos, correcciones y limitaciones conocidas), [`data/README.md`](data/README.md) (datos y criterios de etiquetado).
 
-| Nombre | Código | GitHub |
-|--------|--------|--------|
-| Juan José Gordillo Córdoba | — | [@juanjgc0609](https://github.com/juanjgc0609) |
-| Sebastián Jiménez Galvis | — | — |
-| Juan Pablo Zambrano Cortez | — | — |
+El informe IEEE está en [`reports/final/`](reports/final/) y el guion del video en [`reports/final/guion_video.md`](reports/final/guion_video.md).
 
----
+## Cómo reproducir
 
-## 🗂️ Estructura del repositorio
-
-```
-fruit-quality-classifier/
-│
-├── data/
-│   ├── raw/                    # Imágenes originales sin procesar
-│   ├── processed/              # Imágenes preprocesadas y aumentadas
-│   ├── external/               # Dataset Kaggle (Fruit Quality Classification)
-│   └── annotations/            # Etiquetas CSV de calidad y tamaño
-│
-├── notebooks/
-│   ├── 1_business_understanding/   # Fase 1 CRISP-DM
-│   ├── 2_data_understanding/       # Fase 2 CRISP-DM - EDA
-│   ├── 3_data_preparation/         # Fase 3 CRISP-DM - Preprocesamiento
-│   ├── 4_modeling/                 # Fase 4 CRISP-DM - Entrenamiento de modelos
-│   ├── 5_evaluation/               # Fase 5 CRISP-DM - Evaluación y comparación
-│   └── 6_deployment/               # Fase 6 CRISP-DM - Despliegue
-│
-├── src/
-│   ├── data/                   # Scripts de carga y procesamiento de datos
-│   ├── features/               # Extracción de características
-│   ├── models/                 # Definición y entrenamiento de modelos
-│   ├── visualization/          # Gráficos y visualizaciones
-│   └── app/                    # Interfaz gráfica (Streamlit/Tkinter)
-│
-├── models/
-│   ├── saved/                  # Modelos entrenados (.pkl, .h5, .pt)
-│   └── checkpoints/            # Checkpoints durante entrenamiento
-│
-├── reports/
-│   ├── figures/                # Gráficas y visualizaciones exportadas
-│   └── final/                  # Informe final en PDF
-│
-├── references/                 # Artículos y materiales de referencia
-│
-├── requirements.txt
-├── environment.yml
-├── estructura_proyecto.md
-└── README.md
-```
-
----
-
-## 🔬 Metodología: CRISP-DM
-
-```
-┌─────────────────────────────────────────────────┐
-│                  CRISP-DM                        │
-│                                                  │
-│  1. Comprensión   →  2. Comprensión   →  3. Prep.│
-│     del Negocio       de los Datos       de Datos│
-│                                                  │
-│  6. Despliegue   ←  5. Evaluación  ←  4. Modelado│
-└─────────────────────────────────────────────────┘
-```
-
-| Fase | Descripción | Notebook |
-|------|-------------|----------|
-| 1. Comprensión del negocio | Impacto económico, objetivos | `notebooks/1_business_understanding/` |
-| 2. Comprensión de los datos | EDA, distribución de clases, calidad | `notebooks/2_data_understanding/` |
-| 3. Preparación de los datos | Augmentation, normalización, split | `notebooks/3_data_preparation/` |
-| 4. Modelado | SVM, Random Forest, CNN, transfer learning | `notebooks/4_modeling/` |
-| 5. Evaluación | Métricas, matriz de confusión, comparación | `notebooks/5_evaluation/` |
-| 6. Despliegue | Interfaz gráfica en tiempo real | `notebooks/6_deployment/` |
-
----
-
-## 🤖 Modelos implementados
-
-El proyecto requiere mínimo **2 modelos de ML tradicional** y **1 de Deep Learning**.
-
-Resultados en el **conjunto de prueba balanceado** (n=1076, sin fuga de datos):
-
-| Modelo | Características / Arquitectura | Accuracy | F1-macro |
-|--------|------------------------------|----------|----------|
-| Línea base (clase mayoritaria) | — | 0.328 | 0.165 |
-| Random Forest | HOG + color HSV (GridSearchCV k=5) | 0.886 | 0.886 |
-| **XGBoost** ⭐ | HOG + color HSV (GridSearchCV k=5) | **0.905** | **0.905** |
-| CNN desde cero | 3 conv + BN + GAP + Dense + Dropout | 0.886 | 0.886 |
-
-> Ajuste de hiperparámetros: GridSearchCV k=5 (ML) · EarlyStopping + ReduceLROnPlateau (CNN).
-> **Ablation:** el enriquecimiento con frutas segmentadas de *Mixed* mejora la CNN pero perjudica al ML (ver `models/saved/ablation_*.csv`).
-
----
-
-## 📦 Datos
-
-- **Dataset principal:** [Fruit Quality Classification — Kaggle](https://www.kaggle.com/datasets/ryandpark/fruit-quality-classification)
-- **Imágenes propias:** 30–50 imágenes recolectadas en plazas y supermercados de Cali
-- **Etiquetas:** Calidad (Premium / Estándar / Descarte) + Tamaño (Pequeño / Mediano / Grande)
-
----
-
-## 🚀 Instalación y uso
-
-### 1. Clonar el repositorio
 ```bash
 git clone https://github.com/juanjgc0609/fruit-quality-classifier.git
 cd fruit-quality-classifier
+conda env create -f environment.yml && conda activate fruit-quality   # o: pip install -r requirements.txt
+pip install -r requirements-dev.txt                                    # pytest
 ```
 
-### 2. Crear el entorno virtual
-```bash
-conda env create -f environment.yml
-conda activate fruit-quality
-# O con pip:
-pip install -r requirements.txt
+1. **Datos.** Descargar el dataset de Kaggle (`ryandpark/fruit-quality-classification`, estructura FruitNet) en `data/external/` y colocar el conjunto propio en `data/raw/` (estructura en [`data/README.md`](data/README.md)). Los datos no se versionan.
+2. **Entrenamiento.** Ejecutar en orden los notebooks de las fases 2 a 5 (`Run All`). La fase 3 genera `data/processed/manifest_*.csv`; la fase 4 guarda los modelos en `models/saved/` (`best_quality_ml.pkl`, `cnn_quality.keras`).
+3. **Pruebas automáticas** (no requieren los datos): `python -m pytest -q`.
+4. **Aplicación:** `streamlit run src/app/app.py` (requiere los modelos del paso 2).
+5. **Latencia:** `python scripts/benchmark_inference.py --images 200`.
+6. **Figuras del informe:** `python scripts/make_report_figures.py` (lee las salidas guardadas de los notebooks).
+7. **Informe:** `cd reports/final && latexmk -pdf informe.tex` (ver `reports/final/README.md`).
+
+Semilla global: `SEED = 42` (`src/config.py`). Los notebooks se generan con los scripts de `scripts/build_*_nb.py`.
+
+## Estructura
+
+```
+data/annotations/   etiquetas (labels.csv) y plantilla de anotación propia
+notebooks/          fases 1 a 5 de CRISP-DM, ejecutados
+src/                config, datos (dedup, segmentación, privacidad), características, métricas, selección, app
+tests/              pruebas unitarias (pytest) sobre imágenes sintéticas
+docs/               ética e impactos, despliegue, ficha del modelo, auditoría
+reports/            figuras vectoriales e informe IEEE
+scripts/            construcción de notebooks, figuras del informe y benchmark
 ```
 
-### 3. Descargar los datos
-```bash
-# Instrucciones en data/README.md
-```
+## Uso responsable
 
-### 4. Ejecutar la interfaz de demostración (Fase 6 — Despliegue)
+El sistema es una **ayuda a la decisión**, no un inspector sanitario: un Descarte clasificado como Premium es el error más costoso y ocurre en el 2,8 % de los Descartes de prueba (10 de 353). La aplicación no almacena imágenes. El detalle está en [`docs/ETICA_E_IMPACTOS.md`](docs/ETICA_E_IMPACTOS.md).
 
-La interfaz gráfica se desarrolla en la **Fase 6** del proyecto como parte del despliegue CRISP-DM. Permite cargar una imagen o usar la cámara y ver la predicción del modelo en tiempo real.
+## Referencias
 
-```bash
-# Solo disponible una vez entrenados y guardados los modelos
-streamlit run src/app/app.py
-```
-
-> **Streamlit** es una librería de Python que convierte un script en una app web sin necesidad de HTML/CSS. Es el framework elegido para el despliegue por su simplicidad.
-
----
-
-## 📊 Resultados principales
-
-- **Mejor modelo:** XGBoost — Accuracy **0.905**, F1-macro **0.905** (test balanceado, sin fuga).
-- **Generalización por fuente:** Kaggle 0.880 · imágenes propias 0.951 (accuracy, XGBoost).
-- **Errores** concentrados en la frontera Premium↔Estándar (la transición más ambigua).
-- 26+ figuras vectoriales en [`reports/figures/`](reports/figures/); informe en [`reports/final/`](reports/final/).
-
----
-
-## ⚖️ Consideraciones éticas e impactos
-
-El informe final incluye una **tabla de dilemas éticos** (PI1) y una **matriz de impactos**
-social/económico/ambiental/global (PI2). Resumen:
-
-| Situación | Principio | Medida |
-|-----------|-----------|--------|
-| Privacidad en fotos | Respeto a la privacidad | Solo se procesa la región de la fruta |
-| Sesgo por especie (Pomegranate) | Equidad | Cap por fruta×clase + evaluación por fuente |
-| Etiqueta de calidad subjetiva | Honestidad | Criterios documentados + auditoría de label noise |
-| Falsos negativos (Descarte→venta) | Bienestar público | Humano en el bucle; el sistema asiste, no reemplaza |
-| Datos de terceros | Atribución | Cita explícita del dataset y librerías |
-
-> Ver detalle y la matriz de impactos en [`reports/final/informe.tex`](reports/final/informe.tex).
-
----
-
-## 📄 Informe final
-
-Informe en formato **IEEE**: [`reports/final/informe.tex`](reports/final/informe.tex)
-(compilar en Overleaf — ver [`reports/final/README.md`](reports/final/README.md)).
-Diagrama de flujo CRISP-DM vectorial: [`reports/figures/crispdm_flujo.pdf`](reports/figures/crispdm_flujo.pdf).
-
----
-
-## 🎥 Video de presentación
-
-Guion listo en [`reports/final/guion_video.md`](reports/final/guion_video.md).
-
-> *Enlace al video (≤10 min) — pendiente de grabación.*
-
----
-
-## 📚 Referencias
-
-- Ryan Park. *Fruit Quality Classification Dataset*. Kaggle, 2023.
-- Wirth, R., & Hipp, J. (2000). *CRISP-DM: Towards a standard process model for data mining*.
-- Lecun, Y., et al. (1998). *Gradient-based learning applied to document recognition*. Proceedings of the IEEE.
-
----
-
-*Proyecto desarrollado en el marco del curso Algoritmos y Programación III — Universidad Icesi, Cali, Colombia.*
+- V. Meshram y K. Patil, "FruitNet: Indian fruits image dataset with quality for machine learning applications," *Data in Brief*, vol. 40, art. 107686, 2022. doi:10.1016/j.dib.2021.107686
+- R. Wirth y J. Hipp, "CRISP-DM: Towards a standard process model for data mining," *Proc. PAKDD/PADD*, pp. 29-39, 2000.
+- Lista completa en el informe (`reports/final/informe.tex`).
