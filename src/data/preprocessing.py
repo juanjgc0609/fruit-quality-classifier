@@ -185,7 +185,7 @@ def grouped_split(df: pd.DataFrame) -> pd.DataFrame:
     rng = np.random.RandomState(SEED)
 
     for cls in df["quality"].unique():
-        gids = grp_quality[grp_quality == cls].index.to_numpy()
+        gids = grp_quality[grp_quality == cls].index.to_numpy(copy=True)
         rng.shuffle(gids)
         n = len(gids)
         n_test = int(round(n * TEST_RATIO))

@@ -1,0 +1,87 @@
+"""
+Métricas de evaluación
+======================
+Definiciones usadas en el informe (sección de métricas) y en el notebook de
+evaluación. Todas operan sobre vectores de enteros (índices de QUALITY_CLASSES).
+
+Para K clases, con matriz de confusión C (C[i, j] = reales i predichos como j):
+
+    precision_k = C[k,k] / sum_i C[i,k]        recall_k = C[k,k] / sum_j C[k,j]
+    F1_k        = 2 * precision_k * recall_k / (precision_k + recall_k)
+    F1_macro    = (1/K) * sum_k F1_k
+    costo medio = sum_ij C[i,j] * W[i,j] / sum_ij C[i,j]      (W = COST_MATRIX)
+    MAE ordinal = media de |real - predicho| sobre el orden Premium < Estándar < Descarte
+"""
+
+from __future__ import annotations
+
+import numpy as np
+from scipy.stats import binomtest
+from sklearn.metrics import confusion_matrix, precision_recall_fscore_support
+
+from src.config import COST_MATRIX, QUALITY_CLASSES
+
+
+def confusion(y_true, y_pred, n_classes: int | None = None) -> np.ndarray:
+    k = n_classes or len(QUALITY_CLASSES)
+    return confusion_matrix(y_true, y_pred, labels=list(range(k)))
+
+
+def summary(y_true, y_pred) -> dict:
+    """Accuracy, precisión/recall/F1 por clase y macro, y matriz de confusión."""
+    k = len(QUALITY_CLASSES)
+    p, r, f, _ = precision_recall_fscore_support(
+        y_true, y_pred, labels=list(range(k)), zero_division=0)
+    cm = confusion(y_true, y_pred, k)
+    return {
+        "accuracy": float(np.trace(cm) / cm.sum()),
+        "f1_macro": float(f.mean()),
+        "precision": dict(zip(QUALITY_CLASSES, map(float, p))),
+        "recall": dict(zip(QUALITY_CLASSES, map(float, r))),
+        "f1": dict(zip(QUALITY_CLASSES, map(float, f))),
+        "confusion": cm,
+    }
+
+
+def expected_cost(cm: np.ndarray, cost=None) -> float:
+    """Costo medio por imagen bajo la matriz de costos (por defecto COST_MATRIX)."""
+    w = np.asarray(COST_MATRIX if cost is None else cost, dtype=float)
+    return float((cm * w).sum() / cm.sum())
+
+
+def ordinal_mae(y_true, y_pred) -> float:
+    """Error absoluto medio sobre el orden de las clases (0 = sin error)."""
+    return float(np.mean(np.abs(np.asarray(y_true) - np.asarray(y_pred))))
+
+
+def mcnemar_exact(y_true, pred_a, pred_b) -> dict:
+    """Prueba exacta de McNemar entre dos clasificadores sobre el mismo test.
+
+    b = casos que A acierta y B falla; c = A falla y B acierta. Bajo H0 (mismo
+    error), b ~ Binomial(b + c, 1/2). Devuelve p-valor bilateral.
+    """
+    y = np.asarray(y_true)
+    a_ok = np.asarray(pred_a) == y
+    b_ok = np.asarray(pred_b) == y
+    b = int(np.sum(a_ok & ~b_ok))
+    c = int(np.sum(~a_ok & b_ok))
+    n = b + c
+    p = 1.0 if n == 0 else float(binomtest(min(b, c), n, 0.5).pvalue)
+    return {"b": b, "c": c, "p_value": p}
+
+
+def bootstrap_ci(y_true, y_pred, metric, n_boot: int = 2000, seed: int = 42,
+                 alpha: float = 0.05) -> tuple[float, float]:
+    """Intervalo de confianza percentil (1-alpha) por bootstrap de las imágenes.
+
+    Nota: remuestrea imágenes, no grupos de casi-duplicados; con el split agrupado
+    el test ya no contiene ráfagas de entrenamiento, pero el IC puede ser algo
+    optimista si el propio test contiene ráfagas.
+    """
+    rng = np.random.default_rng(seed)
+    y = np.asarray(y_true)
+    p = np.asarray(y_pred)
+    n = len(y)
+    vals = [metric(y[i], p[i]) for i in (rng.integers(0, n, n) for _ in range(n_boot))]
+    lo, hi = np.quantile(vals, [alpha / 2, 1 - alpha / 2])
+    return float(lo), float(hi)

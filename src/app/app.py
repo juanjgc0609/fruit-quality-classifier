@@ -24,25 +24,24 @@ while not (ROOT / "src").exists() and ROOT != ROOT.parent:
     ROOT = ROOT.parent
 sys.path.insert(0, str(ROOT))
 
-import cv2
 import joblib
 import numpy as np
 import streamlit as st
 from PIL import Image
 
-from src.config import CNN_IMG_SIZE, MODELS_DIR, QUALITY_CLASSES
+from src.app.inference import CNN_NAME, ML_NAME, UNSURE, analyze, draw_bbox
+from src.config import LOW_CONFIDENCE_THRESHOLD, MODELS_DIR, QUALITY_CLASSES
 from src.data.preprocessing import load_size_thresholds
-from src.data.segmentation import assign_size_class, segment_fruit
-from src.features.extract import extract_features
 
 #  Configuración de la página
 st.set_page_config(page_title="FruitVision", page_icon="🍎", layout="wide")
 
-QUALITY_ICON = {"Premium": "🟢", "Estándar": "🟡", "Descarte": "🔴"}
+QUALITY_ICON = {"Premium": "🟢", "Estándar": "🟡", "Descarte": "🔴", UNSURE: "⚪"}
 RECOMMENDATION = {
     "Premium": ("success", "✅ Apto para venta directa (primera calidad)."),
     "Estándar": ("warning", "⚠️ Apto con descuento o para procesamiento."),
     "Descarte": ("error", "❌ No apto para consumo directo."),
+    UNSURE: ("info", "🔎 Confianza baja: el sistema no decide. Requiere revisión humana."),
 }
 
 
@@ -60,33 +59,6 @@ def load_quality_models():
     return ml, cnn, thresholds
 
 
-#  Inferencia
-def predict_quality(image_rgb: np.ndarray, model_name: str, ml, cnn):
-    """Devuelve (clase_calidad, confianza, vector_probabilidades)."""
-    if model_name == "CNN (desde cero)" and cnn is not None:
-        x = (cv2.resize(image_rgb, CNN_IMG_SIZE).astype("float32") / 255.0)[None]
-        proba = cnn.predict(x, verbose=0)[0]
-    else:  # XGBoost (HOG + color)
-        feats = extract_features(image_rgb).reshape(1, -1)
-        proba = ml.predict_proba(feats)[0]
-    idx = int(np.argmax(proba))
-    return QUALITY_CLASSES[idx], float(proba[idx]), proba
-
-
-def analyze(image_rgb: np.ndarray, model_name: str, ml, cnn, thresholds):
-    """Pipeline completo: segmenta, estima tamaño, predice calidad y dibuja bbox."""
-    seg = segment_fruit(image_rgb)
-    size_class = assign_size_class(seg.diameter_norm, thresholds)
-    quality, conf, proba = predict_quality(image_rgb, model_name, ml, cnn)
-
-    vis = image_rgb.copy()
-    x, y, w, h = seg.bbox
-    thick = max(2, image_rgb.shape[1] // 200)
-    cv2.rectangle(vis, (x, y), (x + w, y + h), (0, 200, 0), thick)
-    return dict(quality=quality, conf=conf, proba=proba, size=size_class,
-                diameter=seg.diameter_norm, vis=vis)
-
-
 #  Interfaz
 def main():
     st.title("🍎 FruitVision — Clasificación de Calidad de Frutas")
@@ -102,11 +74,14 @@ def main():
     # Barra lateral
     with st.sidebar:
         st.header("⚙️ Configuración")
-        model_options = ["XGBoost (HOG + color)"]
+        model_options = [ML_NAME]
         if cnn is not None:
-            model_options.append("CNN (desde cero)")
+            model_options.append(CNN_NAME)
         model_name = st.radio("Modelo de calidad", model_options)
         mode = st.radio("Entrada", ["📁 Subir imagen", "📷 Cámara"])
+        min_conf = st.slider("Confianza mínima para decidir", 0.34, 0.95,
+                             LOW_CONFIDENCE_THRESHOLD, 0.01,
+                             help="Por debajo de este valor el sistema responde 'No seguro'.")
         st.markdown("---")
         st.markdown("**Clases de calidad**")
         for q in QUALITY_CLASSES:
@@ -132,29 +107,30 @@ def main():
 
     image_rgb = np.array(image.convert("RGB"))
     with st.spinner("Analizando…"):
-        r = analyze(image_rgb, model_name, ml, cnn, thresholds)
+        r = analyze(image_rgb, model_name, ml, cnn, thresholds, min_conf)
 
     col1, col2 = st.columns(2)
     with col1:
-        st.image(r["vis"], caption="Fruta detectada (bounding box)",
+        st.image(draw_bbox(image_rgb, r.bbox), caption="Fruta detectada (bounding box)",
                  use_container_width=True)
     with col2:
         st.subheader("Resultados")
-        st.markdown(f"### {QUALITY_ICON[r['quality']]} Calidad: **{r['quality']}**")
-        st.progress(r["conf"], text=f"Confianza: {r['conf']:.1%}")
-        st.markdown(f"### 📏 Tamaño: **{r['size']}**")
-        st.caption(f"Diámetro normalizado = {r['diameter']:.3f} (área/diagonal)")
-
-        kind, msg = RECOMMENDATION[r["quality"]]
+        st.markdown(f"### {QUALITY_ICON[r.quality]} Calidad: **{r.quality}**")
+        st.progress(min(r.confidence, 1.0), text=f"Confianza: {r.confidence:.1%} "
+                    f"(clase más probable: {r.top_class})")
+        st.markdown(f"### 📏 Tamaño: **{r.size}**")
+        st.caption(f"Diámetro normalizado = {r.diameter_norm:.3f} (diámetro equivalente / diagonal)")
+        kind, msg = RECOMMENDATION[r.quality]
         getattr(st, kind)(msg)
-
         with st.expander("Detalle de probabilidades por clase"):
-            for q, p in zip(QUALITY_CLASSES, r["proba"]):
+            for q, p in zip(QUALITY_CLASSES, r.proba):
                 st.write(f"{QUALITY_ICON[q]} {q}: {p:.1%}")
 
     st.markdown("---")
-    st.caption(f"Modelo de calidad: {model_name} · "
+    st.caption(f"Modelo: {model_name} · tiempo de análisis: {r.inference_ms:.0f} ms · "
                "Tamaño por segmentación (OpenCV).")
+    st.warning("Herramienta de **apoyo** a la decisión: no sustituye la inspección humana, "
+               "sobre todo ante un posible Descarte. La imagen se procesa en memoria y no se almacena.")
 
 
 if __name__ == "__main__":

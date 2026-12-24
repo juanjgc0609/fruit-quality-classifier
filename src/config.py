@@ -39,18 +39,19 @@ SEED: int = 42
 
 # Clases del problema
 # Calidad: 3 categorías (cumple el mínimo "3 o más" del enunciado).
-# Premium  <- Good Quality_Fruits
-# Estándar <- Mixed Qualit_Fruits
-# Descarte <- Bad Quality_Fruits
+# Premium  <- carpetas Good
+# Estándar <- carpetas Regular (1 fruta por foto)
+# Descarte <- carpetas Bad
 QUALITY_CLASSES: list[str] = ["Premium", "Estándar", "Descarte"]
 QUALITY_TO_IDX: dict[str, int] = {c: i for i, c in enumerate(QUALITY_CLASSES)}
 
 # Mapeo de carpetas de calidad -> clase del proyecto.
 # Good    -> Premium       (1 fruta por foto)
-# Regular -> Estándar      (1 fruta por foto, calidad media) [solo dataset propio]
+# Regular -> Estándar      (1 fruta por foto)
 # Bad     -> Descarte      (1 fruta por foto)
-# La carpeta Kaggle "Mixed" se EXCLUYE del entrenamiento (varias frutas por foto,
-# fondo no uniforme); se reserva para el ejercicio de segmentación/evaluación.
+# La carpeta Kaggle "Mixed" NO equivale a una clase intermedia (varias frutas por
+# foto, fondo no uniforme): se EXCLUYE de val/test y solo se usa, segmentada y
+# re-etiquetada por daño, como enriquecimiento de TRAIN (ver más abajo).
 FOLDER_QUALITY_MAP: dict[str, str] = {
     "Good": "Premium",
     "Regular": "Estándar",
@@ -68,7 +69,7 @@ CAP_PER_FRUIT_QUALITY: int = 400
 
 # Enriquecimiento con la carpeta Mixed (segmentación multi-fruta)
 # La carpeta Kaggle "Mixed" tiene varias frutas por foto. La segmentamos en
-# recortes individuales y los re-etiquetamos por daño (NTC-4580). Se usan SOLO
+# recortes individuales y los re-etiquetamos por daño (heurística de color; ver docs/AUDITORIA_Y_CORRECCIONES.md). Se usan SOLO
 # como enriquecimiento de TRAIN (nunca val/test) para no introducir etiquetas
 # derivadas de color en la evaluación (evita métricas circulares).
 INCLUDE_MIXED_ENRICHMENT: bool = True
@@ -86,3 +87,20 @@ TEST_RATIO: float = 0.15
 # Tamaños de imagen
 FEATURE_IMG_SIZE: tuple[int, int] = (128, 128)  # Para HOG + histogramas (ML)
 CNN_IMG_SIZE: tuple[int, int] = (96, 96)         # Entrada de la CNN (CPU-friendly)
+
+
+# Despliegue y evaluación orientada al costo
+# Si la confianza (probabilidad máxima) es menor que este umbral, la aplicación
+# NO emite una clase: pide revisión humana ("No seguro").
+LOW_CONFIDENCE_THRESHOLD: float = 0.60
+
+# Matriz de costos ILUSTRATIVA (filas = clase real, columnas = predicha), en
+# unidades relativas. Supuesto de diseño, no un dato medido: aceptar un Descarte
+# como Premium (riesgo sanitario) cuesta 10 veces más que degradar un Premium a
+# Estándar. Debe recalibrarse con precios y pérdidas reales de cada operación.
+#                 Premium  Estándar  Descarte
+COST_MATRIX: list[list[float]] = [
+    [0.0, 1.0, 2.0],      # real Premium
+    [1.5, 0.0, 1.0],      # real Estándar
+    [10.0, 5.0, 0.0],     # real Descarte
+]

@@ -34,9 +34,10 @@ class SegmentationResult:
     diameter_px: float          # diámetro equivalente (círculo de igual área)
     diameter_norm: float        # diámetro normalizado por la diagonal de la imagen
     area_ratio: float           # fracción del área de imagen ocupada por la fruta
+    fallback: bool = False      # True si no se halló contorno y se devolvió la imagen completa
 
 
-def segment_fruit(image_rgb: np.ndarray) -> SegmentationResult:
+def segment_fruit(image_rgb: np.ndarray, fix_polarity: bool = False) -> SegmentationResult:
     """Segmenta la fruta dominante sobre un fondo simple.
 
     Estrategia robusta para fondos uniformes (claros u oscuros):
@@ -44,6 +45,15 @@ def segment_fruit(image_rgb: np.ndarray) -> SegmentationResult:
         saturada que un fondo neutro) combinado con Otsu sobre escala de grises.
       - Operaciones morfológicas para cerrar huecos y eliminar ruido.
       - Selección del mayor componente conectado.
+
+    `fix_polarity=False` (por defecto) conserva EXACTAMENTE el comportamiento con
+    el que se generaron los manifests, umbrales de tamaño y resultados reportados
+    (Fases 3 a 5). Con `fix_polarity=True` cada máscara de Otsu se invierte si
+    ocupa la mayoría del borde de la imagen (el fondo toca los bordes): corrige el
+    fallo observado con fondos claros y uniformes, donde la unión de máscaras
+    cubre toda la imagen y se devuelve el respaldo "imagen completa". Los
+    umbrales de tamaño deben recalcularse (Fase 3) si se activa esta opción.
+    Ver `docs/AUDITORIA_Y_CORRECCIONES.md`.
     """
     h, w = image_rgb.shape[:2]
     img_diag = float(np.hypot(h, w))
@@ -62,12 +72,18 @@ def segment_fruit(image_rgb: np.ndarray) -> SegmentationResult:
     # NO domina los bordes (heurística: el fondo toca los bordes de la imagen).
     _, mask_gray = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
 
+    if fix_polarity:
+        def _bg_to_zero(m):
+            border = np.concatenate([m[0], m[-1], m[:, 0], m[:, -1]])
+            return cv2.bitwise_not(m) if border.mean() > 127 else m
+        mask_sat, mask_gray = _bg_to_zero(mask_sat), _bg_to_zero(mask_gray)
+
     # Unión de evidencias.
     mask = cv2.bitwise_or(mask_sat, mask_gray)
 
     # Si la "fruta" ocupa casi toda la imagen, probablemente segmentamos el
     # fondo; invertimos.
-    if mask.mean() > 0.6 * 255:
+    if mask.mean() > 0.6 * 255 and not fix_polarity:
         mask = cv2.bitwise_not(mask)
 
     # Morfología: cerrar huecos internos y abrir para quitar motas.
@@ -85,6 +101,7 @@ def segment_fruit(image_rgb: np.ndarray) -> SegmentationResult:
             diameter_px=min(h, w),
             diameter_norm=min(h, w) / img_diag,
             area_ratio=1.0,
+            fallback=True,
         )
 
     largest = max(contours, key=cv2.contourArea)
@@ -141,7 +158,7 @@ def assign_size_class(diameter_norm: float, thresholds: tuple[float, float]) -> 
 
 # Segmentación MULTI-fruta + estimación de daño (fusión con el trabajo del
 # compañero). Se usa para la carpeta Mixed, que el enunciado pide segmentar en
-# frutas individuales. El daño re-etiqueta cada recorte por la heurística NTC-4580.
+# frutas individuales. El daño re-etiqueta cada recorte por una heurística de daño por color (umbrales no validados contra una norma).
 
 def _foreground_mask(gray: np.ndarray, adaptive: bool) -> np.ndarray:
     """Máscara binaria de primer plano (Otsu o adaptativo) + morfología."""
@@ -166,7 +183,7 @@ _DEFAULT_DARK_V: int = 55
 
 def compute_damage_pct(crop_rgb: np.ndarray, mask: np.ndarray,
                        fruit_name: str | None = None) -> float:
-    """% de píxeles de la fruta con signos de daño (heurística NTC-4580, en HSV).
+    """% de píxeles de la fruta con signos de daño (heurística de color en HSV, no validada contra una norma).
 
     Combina tres evidencias dentro de la máscara de la fruta:
       - oscuros (V<umbral_especie) -> necrosis / podredumbre
