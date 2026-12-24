@@ -1,0 +1,247 @@
+\documentclass[conference,letterpaper]{IEEEtran}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-nodecimaldot,es-tabla,es-noshorthands]{babel}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric}
+\usepackage[hidelinks]{hyperref}
+\usepackage{cite}
+\decimalpoint
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em T\kern-.1667em\lower.7ex\hbox{E}\kern-.125em X}}
+\newcommand{\dec}[1]{\mbox{#1}}
+
+\begin{document}
+
+\title{FruitVision: clasificaci\'on de calidad y tama\~no de frutas a partir de im\'agenes con aprendizaje autom\'atico y aprendizaje profundo}
+
+\author{\IEEEauthorblockN{Juan Jos\'e Gordillo C\'ordoba, Sebasti\'an Jim\'enez Galvis, Juan Pablo Zambrano Cortez}
+\IEEEauthorblockA{Departamento de Computaci\'on y Sistemas Inteligentes, Universidad Icesi, Cali, Colombia\\
+Correspondencia: a00407891@u.icesi.edu.co}}
+
+\maketitle
+
+\begin{abstract}
+Este trabajo presenta FruitVision, un sistema que, a partir de una fotograf\'ia de una fruta, asigna una de tres clases de calidad (Premium, Est\'andar, Descarte) y una de tres categor\'ias de tama\~no (Peque\~no, Mediano, Grande). Se sigue CRISP-DM sobre 7\,200 im\'agenes de seis especies, tomadas de un dataset p\'ublico de Kaggle y de una fuente propia, con una partici\'on 70/15/15 que agrupa casi-duplicados. Se comparan Random Forest, XGBoost sobre descriptores HOG y de color HSV, y una CNN entrenada desde cero. En test ($n=1076$) XGBoost obtiene exactitud 0,905 y F1-macro 0,905, frente a 0,886 de Random Forest y de la CNN y 0,328 de la l\'inea base; la diferencia entre modelos queda dentro del intervalo de confianza ($\pm 1{,}75$ puntos). De los 102 errores de XGBoost, 72 ocurren entre clases vecinas, y 10 de 353 Descartes se aceptan como Premium. Se documentan las limitaciones: la fuente est\'a confundida con la clase, la selecci\'on del modelo se hizo sobre test, y la procedencia del conjunto propio no est\'a documentada. Se incluyen la formulaci\'on matem\'atica, el an\'alisis \'etico y de impactos y las medidas de despliegue.
+\end{abstract}
+
+\begin{IEEEkeywords}
+clasificaci\'on de im\'agenes, calidad de frutas, HOG, XGBoost, redes convolucionales, \'etica de la IA
+\end{IEEEkeywords}
+
+\section{Introducci\'on}
+La clasificaci\'on de frutas por calidad en centros de acopio y puestos de venta suele ser manual y depende del criterio de cada operario. La FAO estima que cerca del 14\,\% de los alimentos del mundo se pierde entre la cosecha y el comercio minorista \cite{fao2019}, y una clasificaci\'on temprana y homog\'enea permite enrutar cada fruta al canal adecuado (venta directa, procesamiento o descarte).
+
+El problema es: dada una fotograf\'ia con una fruta, estimar su calidad (tres clases ordenadas) y su tama\~no relativo. El sistema se concibe como herramienta de apoyo a un operario, no como inspector aut\'onomo. Las contribuciones son: (i) un pipeline reproducible que separa los datos con control de casi-duplicados; (ii) la comparaci\'on de dos modelos de aprendizaje autom\'atico y uno de aprendizaje profundo con una l\'inea base; (iii) una auditor\'ia expl\'icita de las debilidades del dataset y del propio protocolo; y (iv) un an\'alisis \'etico con medidas y su estado de implementaci\'on.
+
+\section{Fundamentos y formulaci\'on matem\'atica}
+\subsection{Clasificaci\'on de calidad}
+Sea $x\in\mathcal{X}$ la imagen de una fruta y $y\in\{1,2,3\}$ su clase (Premium, Est\'andar, Descarte). Se busca $f_\theta:\mathcal{X}\to\Delta^{2}$, con $\Delta^{2}$ el simplex de probabilidades, y la predicci\'on es $\hat y=\arg\max_k f_\theta(x)_k$. Con $N$ ejemplos y $n_c$ ejemplos de la clase $c$, los pesos de clase son $w_c=N/(3\,n_c)$ y el objetivo es la entrop\'ia cruzada ponderada
+\begin{equation}
+\mathcal{L}(\theta)=-\frac{1}{N}\sum_{i=1}^{N} w_{y_i}\log f_\theta(x_i)_{y_i}.
+\end{equation}
+
+\subsection{Tama\~no}
+Si $A$ es el \'area en p\'ixeles de la m\'ascara de la fruta y $W\times H$ el tama\~no de la imagen, el di\'ametro equivalente normalizado es
+\begin{equation}
+d=\frac{2\sqrt{A/\pi}}{\sqrt{W^{2}+H^{2}}}.
+\end{equation}
+Las categor\'ias se definen por los terciles $q_{33}=0{,}245$ y $q_{66}=0{,}372$ de $d$. Es una medida relativa al encuadre, no un tama\~no f\'isico.
+
+\subsection{Descriptores}
+El histograma de gradientes orientados (HOG) \cite{dalal2005} acumula, por celda de $16\times16$ p\'ixeles, las orientaciones $\phi=\arctan(G_y/G_x)$ ponderadas por la magnitud $\|G\|$ en 9 contenedores, con normalizaci\'on L2-Hys por bloques de $2\times2$ celdas. Sobre una imagen de $128\times128$ produce 1\,764 valores. A ellos se a\~naden 96 valores de histogramas HSV (32 contenedores por canal), para 1\,860 dimensiones.
+
+\subsection{Modelos}
+\emph{Random Forest} \cite{breiman2001} promedia $B$ \'arboles entrenados sobre muestras bootstrap; cada divisi\'on minimiza la impureza de Gini $G=1-\sum_k p_k^2$. \emph{XGBoost} \cite{chen2016} ajusta un \'arbol por iteraci\'on minimizando el objetivo regularizado $\sum_i \ell(y_i,\hat y_i^{(t-1)}+f_t(x_i))+\Omega(f_t)$, con $\Omega(f)=\gamma T+\tfrac12\lambda\|w\|^2$. La \emph{CNN} apila tres bloques Conv$3{\times}3$--BatchNorm \cite{ioffe2015}--MaxPool, pooling global, una capa densa de 128 unidades, Dropout 0,5 \cite{srivastava2014} y salida softmax; se entrena con Adam \cite{kingma2015}.
+
+\subsection{M\'etricas}
+Con la matriz de confusi\'on $C$ (filas: clase real), $\text{recall}_k=C_{kk}/\sum_j C_{kj}$, $\text{precisi\'on}_k=C_{kk}/\sum_i C_{ik}$, $F1_k=2\,\text{P}_k\text{R}_k/(\text{P}_k+\text{R}_k)$ y F1-macro el promedio de los $F1_k$. El costo esperado con una matriz de costos $M$ es $\frac1N\sum_{i,j}C_{ij}M_{ij}$; como los costos reales no se conocen, se usa una matriz ilustrativa que penaliza 10 veces m\'as aceptar un Descarte como Premium que el error inverso.
+
+\section{Metodolog\'ia}
+Se adapt\'o CRISP-DM \cite{wirth2000} con iteraciones entre fases (Fig.~\ref{fig:crisp}); las vueltas atr\'as m\'as importantes fueron del modelado a la preparaci\'on (decisi\'on de usar recortes de im\'agenes con varias frutas) y de la evaluaci\'on al entendimiento de datos (confusi\'on entre fuente y clase).
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=3mm and 3mm, every node/.style={font=\scriptsize}, box/.style={draw,rounded corners=2pt,minimum width=1.55cm,minimum height=0.6cm,align=center}, >=Stealth]
+\node[box] (a) {Negocio};
+\node[box,right=of a] (b) {Datos};
+\node[box,right=of b] (c) {Preparaci\'on};
+\node[box,right=of c] (d) {Modelado};
+\node[box,below=of d] (e) {Evaluaci\'on};
+\node[box,left=of e] (f) {Despliegue};
+\draw[->] (a)--(b); \draw[->] (b)--(c); \draw[->] (c)--(d); \draw[->] (d)--(e); \draw[->] (e)--(f);
+\draw[->,dashed] (d.north) .. controls +(0,0.5) and +(0,0.5) .. (c.north);
+\draw[->,dashed] (e.west) .. controls +(-1.2,0.9) and +(0,-0.7) .. (b.south);
+\end{tikzpicture}
+\caption{Fases de CRISP-DM adaptadas. Las flechas punteadas son las iteraciones que cambiaron el trabajo.}
+\label{fig:crisp}
+\end{figure}
+
+\subsection{Arquitectura del sistema}
+La aplicaci\'on recibe una imagen, segmenta la fruta con umbral de Otsu \cite{otsu1979} y operaciones morfol\'ogicas, calcula el di\'ametro $d$, extrae los descriptores y clasifica con XGBoost. Si la probabilidad m\'axima es menor que 0,60 devuelve ``No seguro'' y delega en el operario. La imagen se procesa en memoria y no se almacena.
+
+\subsection{Datos}
+Se usan dos fuentes: el dataset de Kaggle \texttt{ryandpark/fruit-quality-classification}, cuya estructura (carpetas Good, Regular y Bad) corresponde a FruitNet \cite{meshram2022}, y un conjunto propio. Tras depurar quedan 7\,200 im\'agenes en 6\,223 grupos de casi-duplicados, de seis especies. Por la forma en que el dataset organiza sus carpetas, Est\'andar proviene de las carpetas Regular; las im\'agenes de la carpeta Mixed (varias frutas por foto) no forman una clase. Se segmentan en recortes que se reetiquetan con una heur\'istica de da\~no por color y se usan \emph{solo en entrenamiento}: 1\,525 recortes (Descarte 846, Est\'andar 494, Premium 185).
+
+\subsection{An\'alisis exploratorio}
+El desbalance entre clases es moderado (raz\'on 2,08). Pomegranate\_Good aporta el 49,6\,\% de Premium, por lo que se limita a 400 im\'agenes por fruta y clase (baja al 16,7\,\%) y se usa \texttt{class\_weight} balanceado. El tama\~no y la calidad no son independientes en test ($\chi^2(4)=106{,}2$, $p\approx5\times10^{-22}$, $V$ de Cram\'er $=0{,}222$): los Premium tienden a ser grandes (52/123/190 de peque\~no/mediano/grande) y los Descarte a ser peque\~nos (145/138/70). Por tanto, el tama\~no no debe interpretarse como independiente de la calidad.
+
+\subsection{Problemas del dataset y tratamiento}\label{sec:prob}
+(1) Casi-duplicados: se agrupan con dHash (distancia de Hamming $\le5$) y la partici\'on es estratificada y agrupada (70/15/15). (2) Im\'agenes Mixed sin etiqueta propia: recortes y reetiquetado por color, solo en entrenamiento. (3) Predominio de una especie en Premium: tope por fruta y clase. (4) Fuente y clase confundidas: el 83\,\% de Est\'andar de entrenamiento (1\,413 de 1\,700) viene del conjunto propio, mientras el 86\,\% de Premium y el 88\,\% de Descarte vienen de Kaggle; esto no se pudo corregir con los datos disponibles y se reporta como limitaci\'on.
+
+\subsection{Modelos, partici\'on e hiperpar\'ametros}
+Se evaluaron una l\'inea base (clase mayoritaria), Random Forest, XGBoost y la CNN (96$\times$96, $\approx$111\,043 par\'ametros, de los cuales 110\,595 son entrenables). Los hiperpar\'ametros se eligieron por b\'usqueda en rejilla con validaci\'on cruzada de 5 particiones estratificada, sin agrupar por casi-duplicados. Se obtuvo Random Forest con 400 \'arboles, profundidad ilimitada y \texttt{min\_samples\_split}=2, y XGBoost con tasa de aprendizaje 0,1, profundidad 6 y 400 \'arboles. La CNN se entren\'o 27 \'epocas con parada temprana (paciencia 6 sobre la p\'erdida de validaci\'on) y se restauraron los pesos de la \'epoca 21.
+
+\section{Resultados}
+\begin{table}[t]
+\centering
+\caption{Desempe\~no en test ($n=1076$).}
+\label{tab:res}
+\begin{tabular}{lcc}
+\toprule
+Modelo & Exactitud & F1-macro\\
+\midrule
+L\'inea base (mayoritaria) & 0,328 & 0,165\\
+Random Forest & 0,886 & 0,886\\
+XGBoost & 0,905 & 0,905\\
+CNN & 0,886 & 0,886\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+La Tabla~\ref{tab:res} y la Fig.~\ref{fig:mod} resumen los resultados. XGBoost es el mejor en test, pero el intervalo de confianza del 95\,\% de la exactitud es de aproximadamente $\pm1{,}75$ puntos con $n=1076$, de modo que la diferencia con Random Forest y la CNN (1,9 puntos) no es concluyente. Los tres modelos superan ampliamente la l\'inea base.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{../figures/fig_modelos.pdf}
+\caption{Comparaci\'on de modelos en test.}
+\label{fig:mod}
+\end{figure}
+
+\subsection{Errores de XGBoost}
+La Fig.~\ref{fig:cm} muestra la matriz de confusi\'on. Hay 102 errores, 72 de ellos entre clases adyacentes. El recall de Descarte es 0,935 (330 de 353) y 10 de 353 Descartes (2,8\,\%) se aceptan como Premium; los recall de Premium y Est\'andar son 0,866 y 0,916. Las precisiones son 0,903, 0,886 y 0,927 para Premium, Est\'andar y Descarte. Con la matriz de costos ilustrativa el costo esperado es $276/1076=0{,}257$ y el error absoluto medio ordinal es 0,123.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.78\columnwidth]{../figures/fig_cm_xgboost.pdf}
+\caption{Matriz de confusi\'on de XGBoost en test (filas: clase real).}
+\label{fig:cm}
+\end{figure}
+
+\subsection{Sobreajuste de la CNN}
+En la \'epoca 21 la exactitud fue 0,8804 en entrenamiento y 0,8667 en validaci\'on, y la p\'erdida 0,3084 y 0,4250 (Fig.~\ref{fig:cnn}). La brecha de p\'erdida es apreciable, aunque la de exactitud es de 1,4 puntos; se us\'o Dropout, BatchNorm y parada temprana.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{../figures/fig_cnn_curvas.pdf}
+\caption{Curvas de entrenamiento de la CNN.}
+\label{fig:cnn}
+\end{figure}
+
+\subsection{Resultados por fuente}
+\begin{table}[t]
+\centering
+\caption{XGBoost en test por fuente.}
+\label{tab:src}
+\begin{tabular}{lccc}
+\toprule
+Fuente & $n$ & Exactitud & F1-macro\\
+\midrule
+Kaggle & 692 & 0,880 & 0,806\\
+Propia & 384 & 0,951 & 0,886\\
+\bottomrule
+\end{tabular}
+\end{table}
+La exactitud es mayor en la fuente propia (Tabla~\ref{tab:src}), pero como all\'i predomina Est\'andar, ese valor no prueba generalizaci\'on: el modelo puede estar aprendiendo la fuente y no la calidad. Para comprobarlo har\'ia falta un conjunto con las tres clases en ambas fuentes.
+
+\subsection{Ablaci\'on del uso de Mixed}
+\begin{table}[t]
+\centering
+\caption{F1-macro en test con y sin los recortes de Mixed.}
+\label{tab:abl}
+\begin{tabular}{lcc}
+\toprule
+Modelo & Con Mixed & Sin Mixed\\
+\midrule
+Random Forest & 0,8483 & 0,8861\\
+XGBoost & 0,8909 & 0,9053\\
+CNN & 0,8856 & 0,7551\\
+\bottomrule
+\end{tabular}
+\end{table}
+Los recortes reducen el F1 de los modelos de \'arboles y lo aumentan en la CNN (Tabla~\ref{tab:abl}). Como las etiquetas de esos recortes provienen de una heur\'istica y no de anotaci\'on humana, su efecto debe leerse con cautela: la heur\'istica clasifica como Descarte al 90\,\% de una muestra de 300 im\'agenes de Good, lo que indica que no es un auditor fiable. La Tabla~\ref{tab:res} combina variantes: Random Forest y XGBoost sin Mixed y la CNN con Mixed, es decir, la mejor variante de cada modelo seg\'un el F1 en test.
+
+\subsection{Comparaci\'on con la literatura}
+Meshram y Patil publican el dataset FruitNet \cite{meshram2022}. Morshed et al. \cite{morshed2022} reportan 99,67\,\% de exactitud con DenseNet sobre 19\,526 im\'agenes y 18 clases; no es comparable con nuestros resultados, ya que la tarea (18 clases de especie y calidad) y el protocolo difieren, y los res\'umenes consultados no describen una partici\'on que agrupe casi-duplicados, que es la que aqu\'i se usa y que tiende a dar cifras menores y m\'as realistas.
+
+\section{An\'alisis y limitaciones}
+Estas limitaciones se verificaron al auditar el proyecto y se declaran para que las cifras no se sobreinterpreten \cite{geirhos2020}.
+\begin{itemize}
+\item \textbf{Selecci\'on en test.} La variante con o sin Mixed y el mejor modelo se escogieron con F1 en test; la cifra de test es por tanto optimista. El c\'odigo nuevo del repositorio (\texttt{src/models/selection.py}) elige por validaci\'on agrupada, pero no se reentren\'o.
+\item \textbf{Validaci\'on cruzada no agrupada} en la b\'usqueda de hiperpar\'ametros, lo que puede sobrestimar la validaci\'on.
+\item \textbf{Fuente confundida con la clase} (Secci\'on~\ref{sec:prob}).
+\item \textbf{Heur\'istica de da\~no} no validada contra ninguna norma de calidad; produce ruido de etiquetas \cite{northcutt2021}.
+\item \textbf{Segmentaci\'on.} Con fondos claros uniformes la segmentaci\'on original devuelve la imagen completa; se agreg\'o una opci\'on que corrige la polaridad, pero las cifras reportadas usan el modo original.
+\item \textbf{Procedencia del conjunto propio.} El repositorio no documenta el protocolo de captura ni la forma de etiquetado de las fotos propias.
+\item \textbf{Tama\~no} relativo al encuadre y asociado a la calidad.
+\item \textbf{Latencia de la CNN} no medida. En un procesador Xeon de 2,1 GHz con un hilo y im\'agenes sint\'eticas de $640\times480$ se midieron 4,5 ms de segmentaci\'on y 2,8 ms de descriptores; un XGBoost sustituto con el mismo tama\~no (400 \'arboles, profundidad 6, 1\,860 dimensiones, datos aleatorios) tard\'o 0,39 ms. La cifra real depende del modelo entrenado.
+\end{itemize}
+No se reentrenaron los modelos: los datos no estaban disponibles en el entorno de revisi\'on, y por eso todas las cifras de este informe provienen de las salidas guardadas de los cuadernos.
+
+\section{\'Etica e impactos}
+Se toma como marco el C\'odigo de \'Etica de la ACM \cite{acm2018} y la Ley 1581 de 2012 \cite{ley1581}. La Tabla~\ref{tab:etica} indica el estado real de cada medida.
+
+\begin{table*}[t]
+\centering
+\caption{Situaciones \'eticas, principio aplicado, medida y estado.}
+\label{tab:etica}
+\small
+\begin{tabular}{p{4.2cm}p{1.8cm}p{6.2cm}p{3.8cm}}
+\toprule
+Situaci\'on & Principio & Medida & Estado\\
+\midrule
+Un Descarte aceptado como Premium llega al consumidor & ACM 1.2, 2.5 & Se mide el recall de Descarte (0,935); matriz de costos con penalizaci\'on 10:1; abstenci\'on bajo 0,60 de confianza; aviso de herramienta de apoyo & Aplicada\\
+Sesgo por especie (Pomegranate 49,6\,\% de Premium) & ACM 1.4 & Tope de 400 por fruta y clase y \texttt{class\_weight} balanceado & Aplicada\\
+Sesgo de dominio entre fuentes & ACM 1.4, 1.3 & Evaluaci\'on por fuente y pruebas de Mann-Whitney sobre brillo, contraste y saturaci\'on & Aplicada\\
+Etiquetas subjetivas de calidad & ACM 1.3 & Criterios escritos y auditor\'ia de ruido; se reportan los l\'imites de la heur\'istica & Aplicada\\
+Uso de datos de terceros & ACM 1.5 & Cita del dataset y de las librer\'ias; no se redistribuye el dataset & Aplicada\\
+Metadatos EXIF con ubicaci\'on en fotos propias & ACM 1.6; Ley 1581 & Regrabado de p\'ixeles y auditor\'ia de GPS (\texttt{src/data/privacy.py}) & Implementada; falta ejecutarla sobre los datos propios\\
+Personas identificables y consentimiento en fotos propias & ACM 1.6; Ley 1581 & Fruta aislada sobre fondo simple, permiso verbal del vendedor, descartar fotos con personas & Protocolo, sin registro de consentimientos\\
+Privacidad de quien usa la aplicaci\'on & ACM 1.6 & Procesamiento en memoria, sin almacenar ni enviar la imagen & Aplicada\\
+Opacidad del modelo & ACM 1.3 & Probabilidades por clase y caja de la fruta; Grad-CAM como trabajo futuro & Parcial\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Impactos}
+\emph{Social:} criterio uniforme entre puestos, pero riesgo de percepci\'on de vigilancia, de confianza excesiva y de desplazamiento de clasificadores; se mitiga ubicando la c\'amara solo sobre la mesa de clasificaci\'on con aviso visible y manteniendo al operario en el ciclo de decisi\'on. \emph{Econ\'omico:} menos p\'erdidas por mala clasificaci\'on y mayor velocidad con hardware com\'un y sin GPU; el costo de un falso aceptado supera al de un falso rechazado y los costos reales deben recalibrarse con precios locales. \emph{Ambiental:} el entrenamiento completo de los modelos tard\'o aproximadamente 5\,405 s ($\approx1{,}5$ h) en CPU, es decir de 0,07 a 0,15 kWh si la potencia fuera de 45 a 100 W (supuesto, no se midi\'o) \cite{strubell2019}. \emph{Global y regulatorio:} el sistema puede replicarse con reentrenamiento local, pero las variedades y los criterios de calidad de otros pa\'ises difieren de los del dataset, y se aplican leyes de datos personales distintas.
+
+\subsection{Decisi\'on}
+XGBoost cumple los umbrales fijados en la fase de negocio (exactitud $\ge0{,}88$, F1-macro $\ge0{,}85$, recall de Descarte $\ge0{,}92$). Aun as\'i, 23 de 353 Descartes (6,5\,\%) se clasifican como una clase mejor. El sistema es apto como apoyo con revisi\'on humana de los casos ``No seguro'' y de todo Descarte; no lo es como inspector sanitario aut\'onomo ni para otras variedades sin reentrenamiento.
+
+\section{Conclusiones}
+FruitVision alcanza una exactitud de 0,905 en test con XGBoost frente a 0,328 de la l\'inea base, y los tres modelos quedan dentro de un mismo intervalo de confianza. M\'as que el modelo ganador, lo relevante es el protocolo: partici\'on agrupada, evaluaci\'on por fuente, medici\'on del error que m\'as da\~na (Descarte aceptado como Premium) y declaraci\'on de limitaciones. Los siguientes pasos son recolectar un conjunto con las tres clases en cada fuente, documentar la captura y el etiquetado de las fotos propias, elegir el modelo con validaci\'on agrupada, medir la latencia de la CNN y validar la heur\'istica de da\~no con etiquetas humanas.
+
+\begin{thebibliography}{99}
+\bibitem{fao2019} FAO, \emph{The State of Food and Agriculture 2019: Moving forward on food loss and waste reduction}, Roma, 2019.
+\bibitem{meshram2022} V. Meshram and K. Patil, ``FruitNet: Indian fruits image dataset with quality for machine learning applications,'' \emph{Data in Brief}, vol. 40, art. 107686, 2022, doi: 10.1016/j.dib.2021.107686.
+\bibitem{morshed2022} M. S. Morshed \emph{et al.}, ``Fruit quality assessment with densely connected convolutional neural network,'' arXiv:2212.04255, 2022.
+\bibitem{dalal2005} N. Dalal and B. Triggs, ``Histograms of oriented gradients for human detection,'' in \emph{Proc. IEEE CVPR}, 2005.
+\bibitem{chen2016} T. Chen and C. Guestrin, ``XGBoost: A scalable tree boosting system,'' in \emph{Proc. ACM KDD}, 2016.
+\bibitem{breiman2001} L. Breiman, ``Random forests,'' \emph{Machine Learning}, vol. 45, no. 1, pp. 5--32, 2001.
+\bibitem{ioffe2015} S. Ioffe and C. Szegedy, ``Batch normalization: Accelerating deep network training by reducing internal covariate shift,'' in \emph{Proc. ICML}, 2015.
+\bibitem{srivastava2014} N. Srivastava \emph{et al.}, ``Dropout: A simple way to prevent neural networks from overfitting,'' \emph{JMLR}, vol. 15, pp. 1929--1958, 2014.
+\bibitem{kingma2015} D. P. Kingma and J. Ba, ``Adam: A method for stochastic optimization,'' in \emph{Proc. ICLR}, 2015.
+\bibitem{otsu1979} N. Otsu, ``A threshold selection method from gray-level histograms,'' \emph{IEEE Trans. Syst., Man, Cybern.}, vol. 9, no. 1, pp. 62--66, 1979.
+\bibitem{wirth2000} R. Wirth and J. Hipp, ``CRISP-DM: Towards a standard process model for data mining,'' in \emph{Proc. PAKDD}, 2000.
+\bibitem{geirhos2020} R. Geirhos \emph{et al.}, ``Shortcut learning in deep neural networks,'' \emph{Nature Machine Intelligence}, vol. 2, pp. 665--673, 2020.
+\bibitem{northcutt2021} C. Northcutt, L. Jiang, and I. Chuang, ``Confident learning: Estimating uncertainty in dataset labels,'' \emph{J. Artif. Intell. Res.}, vol. 70, pp. 1373--1411, 2021.
+\bibitem{strubell2019} E. Strubell, A. Ganesh, and A. McCallum, ``Energy and policy considerations for deep learning in NLP,'' in \emph{Proc. ACL}, 2019.
+\bibitem{acm2018} ACM, \emph{ACM Code of Ethics and Professional Conduct}, 2018.
+\bibitem{ley1581} Congreso de Colombia, Ley Estatutaria 1581 de 2012, por la cual se dictan disposiciones generales para la protecci\'on de datos personales.
+\end{thebibliography}
+
+\end{document}
