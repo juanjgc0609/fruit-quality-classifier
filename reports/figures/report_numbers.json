@@ -1,0 +1,93 @@
+{
+  "table": {
+    "Baseline": {
+      "accuracy": 0.328,
+      "f1_macro": 0.165
+    },
+    "Random Forest": {
+      "accuracy": 0.886,
+      "f1_macro": 0.886
+    },
+    "XGBoost": {
+      "accuracy": 0.905,
+      "f1_macro": 0.905
+    },
+    "CNN": {
+      "accuracy": 0.886,
+      "f1_macro": 0.886
+    }
+  },
+  "by_source": {
+    "kaggle": {
+      "Random Forest": {
+        "n": 692,
+        "accuracy": 0.861,
+        "f1_macro": 0.76
+      },
+      "XGBoost": {
+        "n": 692,
+        "accuracy": 0.88,
+        "f1_macro": 0.806
+      },
+      "CNN": {
+        "n": 692,
+        "accuracy": 0.871,
+        "f1_macro": 0.713
+      }
+    },
+    "propio": {
+      "Random Forest": {
+        "n": 384,
+        "accuracy": 0.93,
+        "f1_macro": 0.813
+      },
+      "XGBoost": {
+        "n": 384,
+        "accuracy": 0.951,
+        "f1_macro": 0.886
+      },
+      "CNN": {
+        "n": 384,
+        "accuracy": 0.911,
+        "f1_macro": 0.808
+      }
+    }
+  },
+  "xgb_confusion": [
+    [
+      316,
+      29,
+      20
+    ],
+    [
+      24,
+      328,
+      6
+    ],
+    [
+      10,
+      13,
+      330
+    ]
+  ],
+  "cnn_epochs": 27,
+  "cnn_best_epoch": 21,
+  "cnn_train_acc_best": 0.8804,
+  "cnn_val_acc_best": 0.8667,
+  "cnn_train_loss_best": 0.3084,
+  "cnn_val_loss_best": 0.425,
+  "ablation_f1_test": {
+    "Random Forest": {
+      "con mixed_seg": 0.8483,
+      "sin mixed_seg": 0.8861
+    },
+    "XGBoost": {
+      "con mixed_seg": 0.8909,
+      "sin mixed_seg": 0.9053
+    },
+    "CNN": {
+      "con mixed_seg": 0.8856,
+      "sin mixed_seg": 0.7551
+    }
+  }
+}
