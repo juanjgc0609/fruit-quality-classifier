@@ -129,3 +129,46 @@ def cramers_v(table) -> tuple[float, float, int, float]:
     chi2, p, dof, _ = chi2_contingency(t)
     v = float(np.sqrt(chi2 / (t.sum() * (min(t.shape) - 1))))
     return v, float(chi2), int(dof), float(p)
+
+
+def extended_summary(y_true, y_pred, proba=None) -> dict:
+    """Exactitud balanceada, MCC, kappa cuadrático y AUC uno contra el resto."""
+    from sklearn.metrics import (balanced_accuracy_score, cohen_kappa_score,
+                                 matthews_corrcoef, roc_auc_score)
+    out = {"balanced_accuracy": float(balanced_accuracy_score(y_true, y_pred)),
+           "mcc": float(matthews_corrcoef(y_true, y_pred)),
+           "kappa_cuadratico": float(cohen_kappa_score(y_true, y_pred, weights="quadratic"))}
+    if proba is not None and len(np.unique(y_true)) == proba.shape[1]:
+        p = proba / proba.sum(1, keepdims=True)
+        out["auc_ovr"] = float(roc_auc_score(y_true, p, multi_class="ovr", average="macro"))
+    return out
+
+
+def min_cost_decision(proba, cost=None) -> np.ndarray:
+    """Regla de Bayes: argmin_j sum_k P(k|x) * W[k, j]."""
+    w = np.asarray(COST_MATRIX if cost is None else cost, dtype=float)
+    return np.argmin(np.asarray(proba) @ w, axis=1)
+
+
+def wilson_interval(k: int, n: int, z: float = 1.959963984540054) -> tuple[float, float]:
+    """Intervalo de Wilson para una proporción k/n."""
+    if n == 0:
+        return 0.0, 1.0
+    p = k / n
+    den = 1 + z * z / n
+    mid = (p + z * z / (2 * n)) / den
+    half = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / den
+    return (0.0 if k == 0 else float(max(0.0, mid - half)),
+            1.0 if k == n else float(min(1.0, mid + half)))
+
+
+def holm(p_values) -> list[float]:
+    """p-valores ajustados por Holm para comparaciones múltiples."""
+    p = np.asarray(p_values, dtype=float)
+    order = np.argsort(p)
+    adj = np.empty_like(p)
+    running = 0.0
+    for rank, i in enumerate(order):
+        running = max(running, (len(p) - rank) * p[i])
+        adj[i] = min(1.0, running)
+    return adj.tolist()
