@@ -9,6 +9,7 @@ que es el componente que no depende de los modelos guardados.
 from __future__ import annotations
 
 import argparse
+import json
 import statistics as st
 import sys
 import time
@@ -36,8 +37,11 @@ def main():
     a = ap.parse_args()
     rng = np.random.default_rng(0)
     imgs = [synthetic(rng) for _ in range(a.images)]
+    cfg_path = MODELS_DIR / "inference_config.json"
+    cfg = json.loads(cfg_path.read_text()) if cfg_path.exists() else {}
+    kind, view = cfg.get("features", "hog_hsv"), cfg.get("view", "full")
     for im in imgs[:5]:                      # calentamiento
-        extract_features(im); segment_fruit(im)
+        extract_features(im, kind, view); segment_fruit(im)
     t_seg, t_feat, t_ml = [], [], []
     ml = None
     p = MODELS_DIR / "best_quality_ml.pkl"
@@ -46,7 +50,7 @@ def main():
         ml = joblib.load(p)
     for im in imgs:
         t0 = time.perf_counter(); segment_fruit(im); t1 = time.perf_counter()
-        f = extract_features(im); t2 = time.perf_counter()
+        f = extract_features(im, kind, view); t2 = time.perf_counter()
         if ml is not None:
             ml.predict_proba(f.reshape(1, -1))
         t3 = time.perf_counter()
@@ -54,7 +58,7 @@ def main():
     def r(x): return f"mediana {st.median(x):.1f} ms | p95 {np.percentile(x, 95):.1f} ms"
     print(f"N={a.images} imágenes sintéticas 640x480")
     print("segmentación :", r(t_seg))
-    print("características (HOG+HSV):", r(t_feat))
+    print(f"características ({kind}, {view}):", r(t_feat))
     print("XGBoost      :", r(t_ml) if ml is not None else "(sin modelo guardado: omitido)")
 
 
