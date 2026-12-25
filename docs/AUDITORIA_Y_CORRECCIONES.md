@@ -38,3 +38,22 @@ Esta revisión contrastó el repositorio con los criterios de evaluación del pr
 4. Transfer learning (MobileNetV2 o similar) y comparación con la CNN desde cero.
 5. Protocolo de captura con referencia de escala (tarjeta o moneda) para un tamaño físico.
 6. Calibración de probabilidades antes de fijar el umbral de abstención.
+
+## Segunda revisión: notebooks reescritos
+
+Los notebooks se regeneraron desde `scripts/build_*_nb.py` y se entregan sin ejecutar. Esto reemplaza lo dicho arriba sobre correcciones pendientes de reentrenamiento: el código ya las aplica, pero **sus resultados aún no existen**.
+
+| Pendiente anterior | Qué hace ahora el código |
+|---|---|
+| Selección con F1 de test | Hiperparámetros por CV agrupada; variante y modelo por validación; test una sola vez |
+| Fuente confundida con la clase | Tope por fruta, calidad y fuente; variante con pesos por fuente; entrenar en una fuente y evaluar en la otra |
+| Segmentación con fondo claro | Corrección de polaridad activada y tasa de fallo medida |
+| Heurística de daño | Medida contra las carpetas y plantilla para anotación humana (pendiente de llenar) |
+| Latencia de la CNN | Medida de extremo a extremo |
+| Sin intervalos ni pruebas entre modelos | Bootstrap por grupos y McNemar |
+| Sin calibración | Temperatura y umbral ajustados en validación, usados por la aplicación |
+| Imagen en blanco clasificada como Premium con confianza 1,00 (hallado en la prueba con datos sintéticos) | La aplicación responde "No seguro" si no detecta fruta |
+
+Limitación conocida: una imagen de ruido aleatorio todavía puede clasificarse con alta confianza; no hay un detector de "esto no es una fruta".
+
+Siguen dependiendo del equipo: la anotación humana (`data/annotations/validacion_humana.csv` y `tamano_manual.csv`, que se crean al ejecutar) y el protocolo de captura de las fotos propias.

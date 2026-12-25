@@ -49,7 +49,7 @@ pip install -r requirements-dev.txt                                    # pytest
 3. **Pruebas automáticas** (no requieren los datos): `python -m pytest -q`.
 4. **Aplicación:** `streamlit run src/app/app.py` (requiere los modelos del paso 2).
 5. **Latencia:** `python scripts/benchmark_inference.py --images 200`.
-6. **Figuras del informe:** `python scripts/make_report_figures.py` (lee las salidas guardadas de los notebooks).
+6. **Todo en orden:** `python scripts/run_all.py` ejecuta las fases 2 a 6, guarda las salidas en los notebooks y exporta figuras y cifras a `reports/figures/`.
 7. **Informe:** `cd reports/final && latexmk -pdf informe.tex` (ver `reports/final/README.md`).
 
 Semilla global: `SEED = 42` (`src/config.py`). Los notebooks se generan con los scripts de `scripts/build_*_nb.py`.
@@ -75,3 +75,9 @@ El sistema es una **ayuda a la decisión**, no un inspector sanitario: un Descar
 - V. Meshram y K. Patil, "FruitNet: Indian fruits image dataset with quality for machine learning applications," *Data in Brief*, vol. 40, art. 107686, 2022. doi:10.1016/j.dib.2021.107686
 - R. Wirth y J. Hipp, "CRISP-DM: Towards a standard process model for data mining," *Proc. PAKDD/PADD*, pp. 29-39, 2000.
 - Lista completa en el informe (`reports/final/informe.tex`).
+
+## Estado de las cifras
+
+Los notebooks se entregan **sin ejecutar**: su código cambió (segmentación, tope por fuente, selección por validación, calibración), así que las cifras anteriores ya no describen este pipeline. Las tablas de resultados de este README y `reports/final/informe.pdf` corresponden a la ejecución anterior y deben actualizarse con `reports/figures/report_numbers.json` después de correr `scripts/run_all.py` con los datos reales. Las salidas de la ejecución anterior están en el historial de git (rama `main`).
+
+El código se probó de extremo a extremo con un dataset sintético (`scripts/make_synthetic_dataset.py` y `FRUIT_SMOKE=1`); eso verifica que corre, no su desempeño.
