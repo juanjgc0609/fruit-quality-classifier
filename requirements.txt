@@ -29,7 +29,7 @@ xgboost>=1.7.0
 imbalanced-learn>=0.11.0    # SMOTE para desbalanceo
 
 # --- Interfaz gráfica ---
-streamlit>=1.25.0
+streamlit>=1.40.0
 # pillow-heif             # Opcional: fotos HEIC de iPhone en la aplicación
 
 # --- Notebooks ---

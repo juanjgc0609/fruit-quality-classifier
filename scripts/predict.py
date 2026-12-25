@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from src.data.io import IMAGE_EXTS
 from src.app.inference import CNN_NAME, ML_NAME, analyze, load_bundle  # noqa: E402
 from src.data.paths import load_image_rgb  # noqa: E402
 
@@ -33,7 +34,7 @@ def main() -> None:
     if a.model == "cnn" and bundle.cnn is None:
         sys.exit("No hay modelo CNN guardado.")
     temperature, threshold = bundle.calib[name]
-    files = sorted(p for p in a.folder.rglob("*") if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp"))
+    files = sorted(p for p in a.folder.rglob("*") if p.suffix.lower() in IMAGE_EXTS)
     with a.out.open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, FIELDS)
         w.writeheader()

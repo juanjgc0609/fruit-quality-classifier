@@ -38,8 +38,9 @@ try:                                   # fotos HEIC de iPhone, si está instalad
 except ImportError:
     EXTRA_TYPES = []
 
-from src.app.inference import CNN_NAME, ML_NAME, UNSURE, analyze, draw_bbox, load_bundle
+from src.app.inference import CNN_NAME, ML_NAME, UNSURE, analyze, analyze_many, draw_bbox, load_bundle
 from src.config import DATA_DIR, QUALITY_CLASSES
+from src.models.scale import detect_coin, diameter_from_coin, focal_px
 
 #  Configuración de la página
 st.set_page_config(page_title="FruitVision", page_icon="🍎", layout="wide")
@@ -74,6 +75,23 @@ def log_correction(result, model_name: str, correct: str) -> None:
 
 
 #  Interfaz
+def show_many(image_rgb, model_name, bundle, min_conf, temperature, fruit_choice, compare):
+    results = analyze_many(image_rgb, model_name, bundle.ml, bundle.cnn, bundle.thresholds,
+                           min_confidence=min_conf, temperature=temperature,
+                           fruit=None if fruit_choice == AUTO else fruit_choice,
+                           compare=compare, **bundle.options())
+    if not results:
+        st.info("No se separó ninguna fruta del fondo. Repita la foto.")
+        return
+    vis = image_rgb
+    for inst, _ in results:
+        vis = draw_bbox(vis, inst["bbox"])
+    st.image(vis, caption=f"{len(results)} frutas detectadas", use_container_width=True)
+    st.table([{"n.º": i + 1, "fruta": r.fruit or "no reconocida", "calidad": r.quality,
+               "confianza": f"{r.confidence:.0%}", "tamaño": r.size}
+              for i, (_, r) in enumerate(results)])
+
+
 def main():
     st.title("🍎 FruitVision — Clasificación de Calidad de Frutas")
     st.caption("Fase 6 (Despliegue) · Algoritmos y Programación III · Universidad Icesi")
@@ -102,6 +120,9 @@ def main():
         fruit_choice = st.selectbox("Fruta", [AUTO] + known) if known else AUTO
         compare = st.checkbox("Pedir revisión si los dos modelos discrepan",
                               value=bundle.cnn is not None, disabled=bundle.cnn is None)
+        several = st.checkbox("Varias frutas en la foto")
+        coin_cm = st.number_input("Diámetro de una moneda junto a la fruta (cm, 0 = no hay)",
+                                  0.0, 5.0, 0.0, 0.01)
         st.markdown("---")
         st.markdown("**Clases de calidad**")
         for q in QUALITY_CLASSES:
@@ -125,11 +146,26 @@ def main():
         st.info("Sube una imagen o toma una foto para ver la predicción.")
         return
 
+    focal35 = image.getexif().get_ifd(0x8769).get(0xA405)     # FocalLengthIn35mmFilm
     image_rgb = np.array(ImageOps.exif_transpose(image).convert("RGB"))
+    if several:
+        show_many(image_rgb, model_name, bundle, min_conf, temperature, fruit_choice, compare)
+        return
     with st.spinner("Analizando…"):
         r = analyze(image_rgb, model_name, bundle.ml, bundle.cnn, bundle.thresholds, min_conf,
                     temperature, fruit=None if fruit_choice == AUTO else fruit_choice,
                     compare=compare, **bundle.options())
+
+    if coin_cm > 0:
+        r.diameter_cm = None        # con moneda no se mezcla la calibración fija
+    if coin_cm > 0 and not r.no_fruit:
+        coin_px = detect_coin(image_rgb, r.bbox)
+        if coin_px is None:
+            st.info("No se encontró la moneda; el tamaño queda relativo al encuadre.")
+        else:
+            f_px = focal_px(focal35, *image_rgb.shape[:2]) if focal35 else None
+            fruit_px = r.diameter_norm * float(np.hypot(*image_rgb.shape[:2]))
+            r.diameter_cm = diameter_from_coin(fruit_px, coin_px, coin_cm, f_px)
 
     col1, col2 = st.columns(2)
     with col1:
@@ -145,7 +181,8 @@ def main():
         st.markdown(f"### 📏 Tamaño: **{r.size}**")
         if r.diameter_cm is not None:
             st.markdown(f"Diámetro aproximado: **{r.diameter_cm:.1f} cm** "
-                        "(válido solo a la distancia de calibración)")
+                        + ("(por la moneda; foto tomada desde arriba)" if coin_cm > 0
+                           else "(válido solo a la distancia de calibración)"))
         st.caption(f"Diámetro normalizado = {r.diameter_norm:.3f} (diámetro equivalente / diagonal)")
         if r.no_fruit:
             st.info("No se detecta una fruta separable del fondo. Repita la foto.")

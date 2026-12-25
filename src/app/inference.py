@@ -20,7 +20,7 @@ import numpy as np
 
 from src.config import (CNN_IMG_SIZE, LOW_CONFIDENCE_THRESHOLD, MODELS_DIR, PROCESSED_DIR,
                         QUALITY_CLASSES, SEGMENT_FIX_POLARITY)
-from src.data.segmentation import assign_size_class, segment_fruit
+from src.data.segmentation import assign_size_class, segment_fruit, segment_instances
 from src.data.views import apply_view
 from src.features.extract import extract_features
 from src.models.metrics import min_cost_decision
@@ -176,6 +176,23 @@ def analyze(image_rgb: np.ndarray, model_name: str, ml, cnn, thresholds,
                     disagreement=disagreement, cautious_class=cautious, diameter_cm=cm,
                     stages_ms={"segmentacion": (t1 - t0) * 1e3, "calidad": (t2 - t1) * 1e3,
                                "fruta_y_tamano": (t3 - t2) * 1e3})
+
+
+def analyze_many(image_rgb: np.ndarray, model_name: str, ml, cnn, thresholds, **options) -> list:
+    """Varias frutas en una foto: segmenta cada una y la analiza por separado.
+
+    El tamaño se toma respecto a la foto completa, no al recorte.
+    """
+    fruit = options.get("fruit")
+    by_fruit = options.get("thresholds_by_fruit") or {}
+    out = []
+    for inst in segment_instances(image_rgb, allow_multiple=True):
+        r = analyze(inst["crop_rgb"], model_name, ml, cnn, thresholds, **options)
+        r.diameter_norm = float(inst["diameter_norm"])
+        r.size = assign_size_class(r.diameter_norm, tuple(by_fruit.get(r.fruit or fruit, thresholds)))
+        r.diameter_cm = None
+        out.append((inst, r))
+    return out
 
 
 def draw_bbox(image_rgb: np.ndarray, bbox) -> np.ndarray:
