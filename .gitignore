@@ -21,6 +21,7 @@ ENV/
 
 # Datos — NO subir imágenes pesadas
 data/raw/
+data/raw_clean/
 data/processed/
 data/external/
 data/own/

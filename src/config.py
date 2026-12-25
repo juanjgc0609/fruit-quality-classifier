@@ -65,6 +65,10 @@ SIZE_CLASSES: list[str] = ["Pequeño", "Mediano", "Grande"]
 # Cap por (fruta × calidad): evita que una sola fruta domine una clase
 # (p. ej. Pomegranate_Good inflaba Premium, hallazgo del EDA §2.3) y reduce el
 # desbalanceo. El residual se corrige con class_weight='balanced'.
+# True: cada grupo va a su partición según un hash de su primer archivo. Añadir
+# fotos no mueve las ya asignadas, a cambio de proporciones solo aproximadas.
+STABLE_SPLIT: bool = False
+
 CAP_PER_FRUIT_QUALITY: int = 400
 # Tope adicional por (fruta × calidad × fuente): reduce la confusión fuente-clase.
 # None desactiva el tope (comportamiento del proyecto original).

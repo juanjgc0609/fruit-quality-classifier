@@ -23,15 +23,22 @@ Salida: data/processed/manifest_{train,val,test}.csv con columnas
 
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
+
+import numpy as np
 import pandas as pd
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
 from src.data.audit import audit, capture_time
 from src.data.dedup import assign_groups
+from src.data.identity import capture_family, identity_key, is_augmented, is_third_party
+from src.data.io import HEIF_EXTS, IMAGE_EXTS, imwrite
 from src.config import (
     CAP_MIXED_PER_FRUIT_QUALITY,
     CAP_PER_FRUIT_QUALITY,
     CAP_PER_FRUIT_QUALITY_SOURCE,
+    STABLE_SPLIT,
     DAMAGE_PREMIUM_MAX,
     DAMAGE_STANDARD_MAX,
     EXTERNAL_DIR,
@@ -60,7 +67,7 @@ from src.data.segmentation import (
 )
 
 
-_IMG_EXTS = (".jpg", ".jpeg", ".png", ".webp")
+_IMG_EXTS = IMAGE_EXTS
 
 
 def _scan_folder_dataset(base_dir, source: str) -> pd.DataFrame:
@@ -112,6 +119,13 @@ def load_combined_labels() -> pd.DataFrame:
     if n_missing:
         print(f"[clean] {n_missing} archivos no encontrados -> descartados")
     df = df[exists].reset_index(drop=True)
+    heic = [p for p in RAW_DIR.rglob("*") if p.suffix.lower() in HEIF_EXTS and p.suffix.lower() not in IMAGE_EXTS]
+    if heic:
+        print(f"ADVERTENCIA: {len(heic)} fotos HEIC ignoradas; instale pillow-heif.")
+    if own.empty or kag.empty:
+        raise FileNotFoundError(
+            "Faltan imágenes en data/raw o data/external con la estructura "
+            "'<Good|Regular|Bad> Quality_Fruits/<Fruta>_<Calidad>/' (ver data/README.md).")
     print(f"[load] Kaggle={(df['source']=='kaggle').sum()} | "
           f"Propio={(df['source']=='propio').sum()} | Total={len(df)}")
     print(pd.crosstab(df["quality"], df["source"]).to_string())
@@ -135,6 +149,20 @@ def regenerate_labels_csv(df: pd.DataFrame | None = None) -> pd.DataFrame:
     return out
 
 
+def cap_by_group(df: pd.DataFrame, cap: int, keys: list[str]) -> pd.DataFrame:
+    """Limita cada celda `keys` a `cap` imágenes tomando grupos completos en orden
+    aleatorio; solo el último grupo de cada celda se recorta."""
+    parts = []
+    for _, cell in df.groupby(keys):
+        if len(cell) > cap:
+            order = pd.Series(cell["group_id"].unique()).sample(frac=1, random_state=SEED)
+            rank = cell["group_id"].map({g: i for i, g in enumerate(order)})
+            cell = cell.assign(_r=rank).sample(frac=1, random_state=SEED).sort_values(
+                "_r", kind="stable").head(cap).drop(columns="_r")
+        parts.append(cell)
+    return pd.concat(parts)
+
+
 def apply_cap(df: pd.DataFrame, cap: int = CAP_PER_FRUIT_QUALITY,
               cap_per_source: int | None = None) -> pd.DataFrame:
     """Submuestrea para que ninguna fruta ni fuente domine una clase.
@@ -145,6 +173,11 @@ def apply_cap(df: pd.DataFrame, cap: int = CAP_PER_FRUIT_QUALITY,
     2. Limita cada (fruta × calidad) a `cap` ejemplos (evita, p. ej., que
        Pomegranate_Good domine Premium, hallazgo del EDA §2.3).
     """
+    if "group_id" in df:
+        if cap_per_source is not None:
+            df = cap_by_group(df, cap_per_source, ["fruit", "quality", "source"])
+        df = cap_by_group(df, cap, ["fruit", "quality"])
+        return df.sample(frac=1, random_state=SEED).reset_index(drop=True)
     if cap_per_source is not None:
         df = pd.concat([g.sample(min(len(g), cap_per_source), random_state=SEED)
                         for _, g in df.groupby(["fruit", "quality", "source"])])
@@ -154,6 +187,12 @@ def apply_cap(df: pd.DataFrame, cap: int = CAP_PER_FRUIT_QUALITY,
             grp = grp.sample(cap, random_state=SEED)
         parts.append(grp)
     return pd.concat(parts).sample(frac=1, random_state=SEED).reset_index(drop=True)
+
+
+def drop_augmented_outside_train(df: pd.DataFrame) -> pd.DataFrame:
+    """Las copias aumentadas no son observaciones: fuera de val, test y externa."""
+    aug = df["abs_path"].map(is_augmented)
+    return df[~aug | (df["split"] == "train")].reset_index(drop=True)
 
 
 def stratified_split(df: pd.DataFrame) -> pd.DataFrame:
@@ -186,7 +225,8 @@ def grouped_split(df: pd.DataFrame, external_ratio: float = 0.0) -> pd.DataFrame
     casi-duplicados abarca imágenes de distinta clase (caso raro pero posible en el
     dataset combinado): el grupo completo va a un único split → cero fuga.
     """
-    import numpy as np
+    if STABLE_SPLIT:
+        return hash_split(df, external_ratio)
     df = df.copy()
     df["split"] = None
 
@@ -197,7 +237,10 @@ def grouped_split(df: pd.DataFrame, external_ratio: float = 0.0) -> pd.DataFrame
     # Grupos formados solo por fotos propias, candidatos a la prueba externa.
     own_only = set()
     if external_ratio > 0 and "source" in df:
-        is_own = df["source"].eq("propio").groupby(df["group_id"]).all()
+        mine_only = df["source"].eq("propio")
+        if "abs_path" in df:
+            mine_only &= ~df["abs_path"].map(is_augmented)
+        is_own = mine_only.groupby(df["group_id"]).all()
         own_only = set(is_own[is_own].index)
 
     for cls in df["quality"].unique():
@@ -215,6 +258,21 @@ def grouped_split(df: pd.DataFrame, external_ratio: float = 0.0) -> pd.DataFrame
         train_g = set(gids[n_test + n_val:])
         for split, gset in (("train", train_g), ("val", val_g), ("test", test_g)):
             df.loc[df["group_id"].isin(gset), "split"] = split
+    return df
+
+
+def hash_split(df: pd.DataFrame, external_ratio: float = 0.0) -> pd.DataFrame:
+    """Partición por grupo estable ante datos nuevos (ver `STABLE_SPLIT`)."""
+    def unit(text: str) -> float:
+        return int(hashlib.sha256(f"{SEED}|{text}".encode()).hexdigest()[:12], 16) / 16 ** 12
+
+    df = df.copy()
+    names = df["abs_path"].map(lambda p: Path(str(p)).name)
+    anchor = names.groupby(df["group_id"]).transform("min")
+    own = (df["source"].eq("propio") & ~df["abs_path"].map(is_augmented)).groupby(df["group_id"]).transform("all")
+    u = anchor.map(unit)
+    df["split"] = np.select([u < TEST_RATIO, u < TEST_RATIO + VAL_RATIO], ["test", "val"], "train")
+    df.loc[own & anchor.map(lambda a: unit("externa|" + a) < external_ratio), "split"] = "external"
     return df
 
 
@@ -276,7 +334,7 @@ def build_mixed_enrichment(thresholds: tuple[float, float]) -> pd.DataFrame:
             out_dir = crops_root / quality / fruit
             out_dir.mkdir(parents=True, exist_ok=True)
             out_path = out_dir / f"{p.stem}__seg{k:02d}.png"
-            cv2.imwrite(str(out_path), cv2.cvtColor(inst["crop_rgb"], cv2.COLOR_RGB2BGR))
+            imwrite(out_path, cv2.cvtColor(inst["crop_rgb"], cv2.COLOR_RGB2BGR))
             rows.append({
                 "path": str(out_path.relative_to(root)),
                 "quality": quality, "fruit": fruit, "source": "mixed_seg",
@@ -313,10 +371,35 @@ def group_images(df: pd.DataFrame):
     """group_id por casi-duplicados, copias giradas y ráfagas por hora de captura."""
     times = [capture_time(p) for p in df["abs_path"]]
     folders = (df["source"] + "|" + df["fruit"]).tolist()
-    return assign_groups(df["abs_path"].tolist(), times=times, folders=folders)
+    keys = [f"{source}|{fruit}|{identity_key(p)}"
+            for source, fruit, p in zip(df["source"], df["fruit"], df["abs_path"])]
+    return assign_groups(df["abs_path"].tolist(), times=times, folders=folders,
+                         blocks=df["fruit"].tolist(), keys=keys)
 
 
-def build_manifests(cap: int = CAP_PER_FRUIT_QUALITY, with_size: bool = True) -> pd.DataFrame:
+def relabel_third_party(df: pd.DataFrame) -> pd.DataFrame:
+    """Las imágenes públicas copiadas en `data/raw` pasan a la fuente `terceros`:
+    no cuentan como propias ni entran a la prueba externa."""
+    df = df.copy()
+    df.loc[df["source"].eq("propio") & df["abs_path"].map(is_third_party), "source"] = "terceros"
+    return df
+
+
+def prepare_table(df: pd.DataFrame) -> pd.DataFrame:
+    """Grupos sobre TODOS los datos, después topes, partición y filtro de aumentadas.
+
+    Agrupar antes de submuestrear evita que se pierdan las tomas intermedias que
+    encadenan una ráfaga.
+    """
+    df = relabel_third_party(df)
+    df["family"] = df["abs_path"].map(capture_family)
+    df["group_id"] = group_images(df)
+    df = apply_cap(df, CAP_PER_FRUIT_QUALITY, CAP_PER_FRUIT_QUALITY_SOURCE)
+    df = grouped_split(df, OWN_EXTERNAL_RATIO)
+    return drop_augmented_outside_train(df)
+
+
+def build_manifests(with_size: bool = True) -> pd.DataFrame:
     """Pipeline completo. Devuelve el DataFrame y guarda los manifests."""
     df = load_combined_labels()
     regenerate_labels_csv(df)          # labels.csv limpio (un solo esquema)
@@ -324,10 +407,7 @@ def build_manifests(cap: int = CAP_PER_FRUIT_QUALITY, with_size: bool = True) ->
     print("[audit] excluidas:", dropped["motivo"].value_counts().to_dict() or "ninguna")
     dropped[["path", "quality", "fruit", "source", "motivo"]].to_csv(
         PROCESSED_DIR / "excluded.csv", index=False)
-    df = apply_cap(df, cap, CAP_PER_FRUIT_QUALITY_SOURCE)
-    # Anti-fuga: agrupar casi-duplicados y dividir por grupo.
-    df["group_id"] = group_images(df)
-    df = grouped_split(df, OWN_EXTERNAL_RATIO)
+    df = prepare_table(df)
     thresholds = (float("nan"), float("nan"))
     if with_size:
         df = estimate_sizes(df)
@@ -347,7 +427,18 @@ def build_manifests(cap: int = CAP_PER_FRUIT_QUALITY, with_size: bool = True) ->
             mixed["group_id"] = range(int(df["group_id"].max()) + 1,
                                       int(df["group_id"].max()) + 1 + len(mixed))
             mixed["abs_path"] = mixed["path"].map(resolve_path)
-            df = pd.concat([df, mixed], ignore_index=True)
+            both = pd.concat([df, mixed], ignore_index=True)
+            groups = assign_groups(both["abs_path"].tolist(), blocks=both["fruit"].tolist())
+            evaluated = set(groups[:len(df)][df["split"].ne("train").to_numpy()])
+            keep = [g not in evaluated for g in groups[len(df):]]
+            print(f"[mixed] descartados por parecerse a imágenes de evaluación: {len(mixed) - sum(keep)}")
+            df = pd.concat([df, mixed[keep]], ignore_index=True)
+
+    by_fruit = {}
+    if with_size:
+        by_fruit = size_thresholds_by_fruit(df[df["source"] != "mixed_seg"])
+        df["size"] = [assign_size_class(d, tuple(by_fruit.get(f, thresholds))) if pd.notna(d) else "Mediano"
+                      for f, d in zip(df["fruit"], df["diameter_norm"])]
 
     df.attrs["size_thresholds"] = thresholds
 
@@ -363,7 +454,7 @@ def build_manifests(cap: int = CAP_PER_FRUIT_QUALITY, with_size: bool = True) ->
         (PROCESSED_DIR / "size_thresholds.json").write_text(
             json.dumps({"q33": thresholds[0], "q66": thresholds[1]}))
         (PROCESSED_DIR / "size_thresholds_by_fruit.json").write_text(
-            json.dumps(size_thresholds_by_fruit(df)))
+            json.dumps(by_fruit))
     # Invalidar el cache de features: los manifests cambiaron y las features
     # cacheadas (.npy) quedarían desalineadas con las nuevas particiones.
     for f in (list(PROCESSED_DIR.glob("X_*.npy")) + list(PROCESSED_DIR.glob("y_*.npy"))

@@ -16,6 +16,8 @@ import cv2
 import numpy as np
 import pandas as pd
 
+from src.data.io import imread
+
 MIN_SIDE = 64                  # lado mínimo en píxeles
 DARK_MEAN = 20.0               # brillo medio por debajo del cual no se ve la fruta
 BURNT_FRACTION = 0.97          # fracción de píxeles saturados en blanco
@@ -44,7 +46,7 @@ def has_ai_marker(path, head: int = 1 << 18) -> bool:
 
 def image_issue(path) -> str | None:
     """Motivo de exclusión de una imagen, o None si es utilizable."""
-    img = cv2.imread(str(path), cv2.IMREAD_COLOR)
+    img = imread(path)
     if img is None:
         return "ilegible"
     if min(img.shape[:2]) < MIN_SIDE:

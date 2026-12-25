@@ -168,6 +168,10 @@ def _foreground_mask(gray: np.ndarray, adaptive: bool) -> np.ndarray:
                                      cv2.THRESH_BINARY_INV, 31, 2)
     else:
         _, mask = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    # El fondo es lo que domina el borde: en mesas oscuras la polaridad se invierte.
+    border = np.concatenate([mask[0], mask[-1], mask[:, 0], mask[:, -1]])
+    if not adaptive and border.mean() > 127:
+        mask = cv2.bitwise_not(mask)
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k, iterations=2)
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k, iterations=2)
@@ -227,8 +231,12 @@ def _watershed_split(image_rgb: np.ndarray, mask: np.ndarray,
     if dist.max() <= 0:
         return []
     # Núcleos seguros de fruta: picos de la distancia (separa frutas pegadas).
-    _, sure_fg = cv2.threshold(dist, 0.45 * dist.max(), 255, 0)
-    sure_fg = sure_fg.astype(np.uint8)
+    # El umbral es relativo a cada región: una fruta pequeña no depende de la grande.
+    n_regions, regions = cv2.connectedComponents(mask)
+    sure_fg = np.zeros_like(mask)
+    for lab in range(1, n_regions):
+        region = regions == lab
+        sure_fg[region & (dist > 0.45 * dist[region].max())] = 255
     kernel = np.ones((3, 3), np.uint8)
     sure_bg = cv2.dilate(mask, kernel, iterations=3)
     unknown = cv2.subtract(sure_bg, sure_fg)
@@ -311,6 +319,7 @@ def segment_instances(image_rgb: np.ndarray, allow_multiple: bool = True,
         mcrop = m[y0:y1, x0:x1]
         out.append({
             "crop_rgb": crop,
+            "bbox": (int(x0), int(y0), int(x1 - x0), int(y1 - y0)),
             "mask": mcrop,
             "diameter_norm": float(2.0 * np.sqrt(area / np.pi)) / img_diag,
             "damage_pct": compute_damage_pct(crop, mcrop, fruit_name),

@@ -91,7 +91,18 @@ def add_defects(root: Path, seed: int = 1):
     cv2.imwrite(str(good[2].parent / "gris.jpg"), cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
     (good[2].parent / "ilegible.jpg").write_bytes(b"no es una imagen")
 
-    own = sorted((root / "data/raw").rglob("*.jpg"))[:36]
+    # Nombres que declaran identidad: tomas de una fruta, copias aumentadas e imágenes públicas.
+    mine = root / "data/raw/Bad Quality_Fruits/Apple_Bad"
+    for i in range(6):
+        for shot in range(4):
+            im = draw(rng, "Apple", 2, (200, 150), (170, 170, 175))
+            cv2.imwrite(str(mine / f"apple_{i:03d}_{shot:03d}.jpg"), cv2.cvtColor(im, cv2.COLOR_RGB2BGR))
+        im = draw(rng, "Apple", 2, (200, 150), (170, 170, 175))
+        for name in (f"manzana{i}_aug_1.jpg", f"manzana{i}_aug_2.jpg", f"rotated_by_15_Screen Shot 2018-06-07 {i}.jpg"):
+            noisy = np.clip(im.astype(int) + rng.integers(-40, 41, im.shape), 0, 255).astype(np.uint8)
+            cv2.imwrite(str(mine / name), cv2.cvtColor(noisy, cv2.COLOR_RGB2BGR))
+
+    own = sorted((root / "data/raw").rglob("propio_*.jpg"))[:36]
     ann = root / "data/annotations"
     ann.mkdir(parents=True, exist_ok=True)
     lines = ["filename,objeto,diametro_cm"]

@@ -16,6 +16,7 @@ import cv2
 import numpy as np
 
 from src.config import PROJECT_ROOT
+from src.data.io import imread
 
 # Prefijos de subida de directorio: "../", "..\" repetidos al inicio.
 _LEADING_UPDIRS = re.compile(r"^(\.\.[\\/])+")
@@ -41,7 +42,7 @@ def load_image_rgb(path) -> np.ndarray | None:
     path = Path(path)
     if not path.is_absolute():
         path = resolve_path(str(path))
-    img_bgr = cv2.imread(str(path), cv2.IMREAD_COLOR)
+    img_bgr = imread(path)
     if img_bgr is None:
         return None
     return cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)

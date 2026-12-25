@@ -12,7 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 _GPS_IFD = 0x8825  # puntero al bloque GPS dentro del EXIF
 
@@ -28,10 +28,12 @@ def strip_metadata(src, dst) -> Path:
     """Guarda una copia de `src` en `dst` sin EXIF ni otros metadatos."""
     src, dst = Path(src), Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
-    with Image.open(src) as im:
+    with Image.open(src) as original:
+        fmt = (original.format or "JPEG").upper()
+        # La orientación vive en el EXIF: se aplica a los píxeles antes de borrarlo.
+        im = ImageOps.exif_transpose(original)
         pixels = im if im.mode in ("RGB", "L", "RGBA") else im.convert("RGB")
         clean = Image.fromarray(np.asarray(pixels))
-        fmt = (im.format or "JPEG").upper()
         clean.save(dst, format=fmt, quality=95) if fmt == "JPEG" else clean.save(dst, format=fmt)
     return dst
 
