@@ -26,6 +26,7 @@ from __future__ import annotations
 import pandas as pd
 from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
+from src.data.audit import audit, capture_time
 from src.data.dedup import assign_groups
 from src.config import (
     CAP_MIXED_PER_FRUIT_QUALITY,
@@ -39,6 +40,7 @@ from src.config import (
     LABELS_CSV,
     MIXED_DIRNAME,
     MIXED_MIN_AREA_RATIO,
+    OWN_EXTERNAL_RATIO,
     PROCESSED_DIR,
     QUALITY_CLASSES,
     QUALITY_TO_IDX,
@@ -175,7 +177,7 @@ def stratified_split(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def grouped_split(df: pd.DataFrame) -> pd.DataFrame:
+def grouped_split(df: pd.DataFrame, external_ratio: float = 0.0) -> pd.DataFrame:
     """Split 70/15/15 POR GRUPO (anti-fuga) y estratificado por calidad.
 
     Cada `group_id` (conjunto de casi-duplicados) se asigna **entero** a una sola
@@ -192,9 +194,19 @@ def grouped_split(df: pd.DataFrame) -> pd.DataFrame:
     grp_quality = df.groupby("group_id")["quality"].agg(lambda s: s.mode().iat[0])
     rng = np.random.RandomState(SEED)
 
+    # Grupos formados solo por fotos propias, candidatos a la prueba externa.
+    own_only = set()
+    if external_ratio > 0 and "source" in df:
+        is_own = df["source"].eq("propio").groupby(df["group_id"]).all()
+        own_only = set(is_own[is_own].index)
+
     for cls in df["quality"].unique():
         gids = grp_quality[grp_quality == cls].index.to_numpy(copy=True)
         rng.shuffle(gids)
+        mine = [g for g in gids if g in own_only]
+        external = set(mine[:int(round(len(mine) * external_ratio))])
+        df.loc[df["group_id"].isin(external), "split"] = "external"
+        gids = np.array([g for g in gids if g not in external])
         n = len(gids)
         n_test = int(round(n * TEST_RATIO))
         n_val = int(round(n * VAL_RATIO))
@@ -285,14 +297,37 @@ def build_mixed_enrichment(thresholds: tuple[float, float]) -> pd.DataFrame:
     return df
 
 
+def size_thresholds_by_fruit(df: pd.DataFrame, min_n: int = 30) -> dict:
+    """Terciles del diámetro por fruta, aprendidos en train.
+
+    Las frutas con menos de `min_n` imágenes usan los terciles globales.
+    """
+    tr = df[(df["split"] == "train") & df["diameter_norm"].notna()]
+    overall = compute_size_thresholds(tr["diameter_norm"].values)
+    return {fruit: list(compute_size_thresholds(g["diameter_norm"].values)
+                        if len(g) >= min_n else overall)
+            for fruit, g in tr.groupby("fruit")}
+
+
+def group_images(df: pd.DataFrame):
+    """group_id por casi-duplicados, copias giradas y ráfagas por hora de captura."""
+    times = [capture_time(p) for p in df["abs_path"]]
+    folders = (df["source"] + "|" + df["fruit"]).tolist()
+    return assign_groups(df["abs_path"].tolist(), times=times, folders=folders)
+
+
 def build_manifests(cap: int = CAP_PER_FRUIT_QUALITY, with_size: bool = True) -> pd.DataFrame:
     """Pipeline completo. Devuelve el DataFrame y guarda los manifests."""
     df = load_combined_labels()
     regenerate_labels_csv(df)          # labels.csv limpio (un solo esquema)
+    df, dropped = audit(df)
+    print("[audit] excluidas:", dropped["motivo"].value_counts().to_dict() or "ninguna")
+    dropped[["path", "quality", "fruit", "source", "motivo"]].to_csv(
+        PROCESSED_DIR / "excluded.csv", index=False)
     df = apply_cap(df, cap, CAP_PER_FRUIT_QUALITY_SOURCE)
     # Anti-fuga: agrupar casi-duplicados y dividir por grupo.
-    df["group_id"] = assign_groups(df["abs_path"].tolist())
-    df = grouped_split(df)
+    df["group_id"] = group_images(df)
+    df = grouped_split(df, OWN_EXTERNAL_RATIO)
     thresholds = (float("nan"), float("nan"))
     if with_size:
         df = estimate_sizes(df)
@@ -319,7 +354,7 @@ def build_manifests(cap: int = CAP_PER_FRUIT_QUALITY, with_size: bool = True) ->
     # Guardar un manifest por split con la ruta relativa original (portable).
     cols = ["path", "quality", "quality_idx", "fruit", "source", "size",
             "diameter_norm", "group_id", "split"]
-    for split in ("train", "val", "test"):
+    for split in ("train", "val", "test", "external"):
         sub = df.loc[df["split"] == split, cols]
         sub.to_csv(PROCESSED_DIR / f"manifest_{split}.csv", index=False)
     # Persistir los umbrales de tamaño para reutilizarlos con imágenes nuevas.
@@ -327,6 +362,8 @@ def build_manifests(cap: int = CAP_PER_FRUIT_QUALITY, with_size: bool = True) ->
         import json
         (PROCESSED_DIR / "size_thresholds.json").write_text(
             json.dumps({"q33": thresholds[0], "q66": thresholds[1]}))
+        (PROCESSED_DIR / "size_thresholds_by_fruit.json").write_text(
+            json.dumps(size_thresholds_by_fruit(df)))
     # Invalidar el cache de features: los manifests cambiaron y las features
     # cacheadas (.npy) quedarían desalineadas con las nuevas particiones.
     for f in (list(PROCESSED_DIR.glob("X_*.npy")) + list(PROCESSED_DIR.glob("y_*.npy"))

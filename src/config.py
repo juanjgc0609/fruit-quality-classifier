@@ -87,6 +87,10 @@ TRAIN_RATIO: float = 0.70
 VAL_RATIO: float = 0.15
 TEST_RATIO: float = 0.15
 
+# Fracción de los grupos de fotos propias que se reserva como prueba externa: no
+# entra en train, val ni test y solo se evalúa al final.
+OWN_EXTERNAL_RATIO: float = 0.30
+
 # Tamaños de imagen
 FEATURE_IMG_SIZE: tuple[int, int] = (128, 128)  # Para HOG + histogramas (ML)
 CNN_IMG_SIZE: tuple[int, int] = (96, 96)         # Entrada de la CNN (CPU-friendly)
