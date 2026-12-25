@@ -7,6 +7,9 @@ data/
 ├── external/       FruitNet (Kaggle): Good Quality_Fruits, Bad Quality_Fruits, Mixed Qualit_Fruits
 ├── raw/            conjunto propio: <Good|Regular|Bad> Quality_Fruits/<Fruta>_<Good|Regular|Bad>/*
 ├── processed/      manifests y artefactos de la fase 3 (generados)
+├── public/         otros conjuntos públicos: <nombre>/<carpetas con fruta y calidad>/*
+├── external_unknown/  frutas ajenas al proyecto (scripts/get_unknown_fruits.py)
+├── clean/          fruta aislada, informe y hojas de revisión (scripts/clean_images.py)
 └── annotations/    labels.csv (etiquetas por imagen) y labels_own.csv (plantilla de anotación propia)
 ```
 
@@ -43,6 +46,19 @@ Consecuencias, que el código aplica o reporta:
 3. La forma de adquisición está confundida con la calidad. El acierto sobre estas fotos no demuestra por sí solo que el modelo evalúe la fruta; ver la tabla familia por calidad de la fase 3 y la exactitud por familia de la fase 5. La corrección es fotografiar las tres clases con el mismo protocolo.
 
 Protocolo para nuevas capturas: fruta aislada sobre fondo simple, luz natural difusa, una fruta por foto, las tres calidades en la misma sesión y con el mismo dispositivo, sin personas, permiso verbal del vendedor, y eliminación de metadatos con `src/data/privacy.py` antes de compartir (`sanitize_folder`).
+
+## Conjuntos públicos adicionales
+
+| Conjunto | Clases | Enlace |
+|---|---|---|
+| AgriFreshNET | Fresh, Semi-Fresh, Rotten: las tres clases en una misma fuente | doi:10.17632/42m5tb7yv9.1 |
+| Fruits fresh and rotten for classification | Fresh, Rotten (manzana, banano, naranja) | <https://www.kaggle.com/datasets/sriramr/fruits-fresh-and-rotten-for-classification> |
+| Fresh and Stale Images of Fruits and Vegetables | Fresh, Stale | <https://www.kaggle.com/datasets/raghavrpotdar/fresh-and-stale-images-of-fruits-and-vegetables> |
+
+El más útil es el que trae las tres clases: rompe la relación entre fuente y calidad que
+existe cuando casi todo Estándar viene de un solo origen. Los nombres de carpeta se leen con
+`src/data/public.py`; lo que no se puede interpretar se informa y no se usa. Verifique la
+licencia de cada uno antes de usarlo.
 
 ## Formato de `annotations/labels.csv`
 

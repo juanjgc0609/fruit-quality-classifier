@@ -29,6 +29,9 @@ MODELS_DIR = PROJECT_ROOT / "models" / "saved"
 FIGURES_DIR = PROJECT_ROOT / "reports" / "figures"
 
 LABELS_CSV = ANNOTATIONS_DIR / "labels.csv"
+PUBLIC_DIR = DATA_DIR / "public"              # Otros conjuntos públicos (src/data/public.py)
+CLEAN_DIR = DATA_DIR / "clean"                # Fruta aislada (scripts/clean_images.py)
+CLEAN_REPORT = CLEAN_DIR / "report.csv"
 
 # Crear directorios de salida si no existen (idempotente).
 for _d in (PROCESSED_DIR, MODELS_DIR, FIGURES_DIR):
@@ -97,7 +100,8 @@ OWN_EXTERNAL_RATIO: float = 0.30
 
 # Tamaños de imagen
 FEATURE_IMG_SIZE: tuple[int, int] = (128, 128)  # Para HOG + histogramas (ML)
-CNN_IMG_SIZE: tuple[int, int] = (96, 96)         # Entrada de la CNN (CPU-friendly)
+CNN_IMG_SIZE: tuple[int, int] = (128, 128)       # Entrada de las CNN entrenadas desde cero
+TRANSFER_IMG_SIZE: int = 160                     # Entrada de MobileNetV2
 
 
 # Despliegue y evaluación orientada al costo

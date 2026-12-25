@@ -38,6 +38,7 @@ from src.config import (
     CAP_MIXED_PER_FRUIT_QUALITY,
     CAP_PER_FRUIT_QUALITY,
     CAP_PER_FRUIT_QUALITY_SOURCE,
+    CLEAN_REPORT,
     STABLE_SPLIT,
     DAMAGE_PREMIUM_MAX,
     DAMAGE_STANDARD_MAX,
@@ -49,6 +50,8 @@ from src.config import (
     MIXED_MIN_AREA_RATIO,
     OWN_EXTERNAL_RATIO,
     PROCESSED_DIR,
+    PROJECT_ROOT,
+    PUBLIC_DIR,
     QUALITY_CLASSES,
     QUALITY_TO_IDX,
     RAW_DIR,
@@ -57,6 +60,7 @@ from src.config import (
     TEST_RATIO,
     VAL_RATIO,
 )
+from src.data.public import scan_public
 from src.data.paths import load_image_rgb, resolve_path
 from src.data.segmentation import (
     assign_quality_by_damage,
@@ -113,7 +117,9 @@ def load_combined_labels() -> pd.DataFrame:
     kag = _scan_folder_dataset(EXTERNAL_DIR, "kaggle")
     own = _scan_folder_dataset(RAW_DIR, "propio")
 
-    df = pd.concat([kag, own], ignore_index=True)
+    pub = scan_public(PUBLIC_DIR, PROJECT_ROOT)
+
+    df = pd.concat([d for d in (kag, own, pub) if len(d)], ignore_index=True)
     exists = df["abs_path"].map(lambda p: p.exists())
     n_missing = int((~exists).sum())
     if n_missing:
@@ -127,7 +133,7 @@ def load_combined_labels() -> pd.DataFrame:
             "Faltan imágenes en data/raw o data/external con la estructura "
             "'<Good|Regular|Bad> Quality_Fruits/<Fruta>_<Calidad>/' (ver data/README.md).")
     print(f"[load] Kaggle={(df['source']=='kaggle').sum()} | "
-          f"Propio={(df['source']=='propio').sum()} | Total={len(df)}")
+          f"Propio={(df['source']=='propio').sum()} | Públicos={len(pub)} | Total={len(df)}")
     print(pd.crosstab(df["quality"], df["source"]).to_string())
     return df
 
@@ -284,8 +290,8 @@ def estimate_sizes(df: pd.DataFrame) -> pd.DataFrame:
     """
     from tqdm.auto import tqdm
 
-    diam = []
-    for p in tqdm(df["abs_path"], desc="segmentando"):
+    diam = df["source_diameter"].tolist() if "source_diameter" in df else []
+    for p in tqdm(df["abs_path"] if not diam else [], desc="segmentando"):
         img = load_image_rgb(p)
         diam.append(segment_fruit(img, fix_polarity=SEGMENT_FIX_POLARITY).diameter_norm
                     if img is not None else float("nan"))
@@ -385,6 +391,31 @@ def relabel_third_party(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def use_clean_images(df: pd.DataFrame, report=CLEAN_REPORT, root=PROJECT_ROOT) -> pd.DataFrame:
+    """Cambia cada imagen por su versión con la fruta aislada y quita las descartadas.
+
+    Se llama después de agrupar: los casi-duplicados se buscan en los originales,
+    donde el fondo distingue mejor las tomas. El tamaño viene del informe porque el
+    recorte pierde la escala de la foto.
+    """
+    if not report.exists():
+        return df
+    table = pd.read_csv(report).drop_duplicates("source", keep="last").set_index("source")
+    keys = [Path(p).resolve().relative_to(root.resolve()).as_posix() for p in df["abs_path"]]
+    pending = [k for k in keys if k not in table.index]
+    if pending:
+        raise RuntimeError(f"{len(pending)} imágenes sin limpiar; ejecute scripts/clean_images.py")
+    rows = table.loc[keys]
+    ok = rows["ok"].to_numpy() == 1
+    print("[clean] descartadas:", rows.loc[~ok, "reason"].value_counts().to_dict())
+    out = df[ok].copy()
+    out["original"] = out["path"]
+    out["path"] = rows.loc[ok, "clean"].to_numpy()
+    out["abs_path"] = [(root / p).resolve() for p in out["path"]]
+    out["source_diameter"] = rows.loc[ok, "diameter_norm"].to_numpy()
+    return out.reset_index(drop=True)
+
+
 def prepare_table(df: pd.DataFrame) -> pd.DataFrame:
     """Grupos sobre TODOS los datos, después topes, partición y filtro de aumentadas.
 
@@ -394,6 +425,7 @@ def prepare_table(df: pd.DataFrame) -> pd.DataFrame:
     df = relabel_third_party(df)
     df["family"] = df["abs_path"].map(capture_family)
     df["group_id"] = group_images(df)
+    df = use_clean_images(df)
     df = apply_cap(df, CAP_PER_FRUIT_QUALITY, CAP_PER_FRUIT_QUALITY_SOURCE)
     df = grouped_split(df, OWN_EXTERNAL_RATIO)
     return drop_augmented_outside_train(df)
@@ -421,7 +453,8 @@ def build_manifests(with_size: bool = True) -> pd.DataFrame:
     df["quality_idx"] = df["quality"].map(QUALITY_TO_IDX)
 
     # Enriquecimiento Mixed (segmentado) -> SOLO train.
-    if with_size and INCLUDE_MIXED_ENRICHMENT:
+    # Con fruta aislada no se usa Mixed: sus recortes conservan el fondo original.
+    if with_size and INCLUDE_MIXED_ENRICHMENT and not CLEAN_REPORT.exists():
         mixed = build_mixed_enrichment(thresholds)
         if not mixed.empty:
             mixed["group_id"] = range(int(df["group_id"].max()) + 1,
@@ -444,7 +477,10 @@ def build_manifests(with_size: bool = True) -> pd.DataFrame:
 
     # Guardar un manifest por split con la ruta relativa original (portable).
     cols = ["path", "quality", "quality_idx", "fruit", "source", "size",
-            "diameter_norm", "group_id", "split"]
+            "diameter_norm", "group_id", "split", "original"]
+    if "original" not in df:
+        df["original"] = df["path"]
+    df["original"] = df["original"].fillna(df["path"])
     for split in ("train", "val", "test", "external"):
         sub = df.loc[df["split"] == split, cols]
         sub.to_csv(PROCESSED_DIR / f"manifest_{split}.csv", index=False)
@@ -455,6 +491,8 @@ def build_manifests(with_size: bool = True) -> pd.DataFrame:
             json.dumps({"q33": thresholds[0], "q66": thresholds[1]}))
         (PROCESSED_DIR / "size_thresholds_by_fruit.json").write_text(
             json.dumps(by_fruit))
+    (PROCESSED_DIR / "clean_config.json").write_text(
+        '{"clean": %s}' % ("true" if CLEAN_REPORT.exists() else "false"))
     # Invalidar el cache de features: los manifests cambiaron y las features
     # cacheadas (.npy) quedarían desalineadas con las nuevas particiones.
     for f in (list(PROCESSED_DIR.glob("X_*.npy")) + list(PROCESSED_DIR.glob("y_*.npy"))

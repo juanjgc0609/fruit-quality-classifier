@@ -62,3 +62,11 @@ reports/final/*.blg
 
 # Registro local de la aplicación
 data/annotations/correcciones.csv
+
+# Fruta aislada (generada) y pesos del segmentador
+data/clean/
+yoloe-*.pt
+mobileclip_blt.ts
+data/public/
+data/external_unknown/
+models/segmenter/
