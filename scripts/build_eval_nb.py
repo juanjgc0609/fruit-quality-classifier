@@ -46,9 +46,25 @@ from src.data.paths import load_image_rgb
 from src.features.extract import build_feature_matrix
 from src.models import calibration as cal
 from src.models import metrics as M
+from src.models import scale, freeze
+from src.data.views import apply_view
 R = {}                        # cifras que irán al informe
 NB = 200 if SMOKE else 2000   # remuestreos bootstrap
-K = len(QUALITY_CLASSES)''')
+K = len(QUALITY_CLASSES)
+CFG = json.load(open(MODELS_DIR / "inference_config.json"))
+KIND, VIEW = CFG.get('features', 'hog_hsv'), CFG.get('view', 'full')
+CNN_CFG = json.load(open(MODELS_DIR / "cnn_inference.json"))
+CNN_VIEW = CNN_CFG.get('view', 'full')
+print(f"Representación elegida en la Fase 4: ML = ({KIND}, {VIEW}) | CNN = {CNN_VIEW}")''')
+
+nb.md("## 0. Registro de apertura del conjunto de prueba")
+nb.code(r'''versions = freeze.record_test_opening(
+    MODELS_DIR / "test_log.json",
+    [PROCESSED_DIR / f"manifest_{s}.csv" for s in ('train', 'val', 'test', 'external')],
+    [MODELS_DIR / f for f in ('random_forest.pkl', 'xgboost.pkl', 'cnn_quality.keras')])
+R['test_openings_model_versions'] = versions
+print("Primera evaluación de esta partición." if versions == 1 else
+      f"ADVERTENCIA: {versions} versiones de modelos ya se evaluaron sobre esta partición; el test dejó de ser ciego.")''')
 
 nb.md("## 1. Carga y alineación de predicciones")
 nb.code(r'''ml = np.load(MODELS_DIR / "preds_ml.npz", allow_pickle=True)
@@ -62,6 +78,9 @@ te = load_manifest('test').set_index('path').loc[common].reset_index()
 P = {'Random Forest': ml['rf_test'][a], 'XGBoost': ml['xgb_test'][a], 'CNN': cn['cnn_test'][b]}
 P_extra = {'XGBoost (pesos por fuente)': ml['xgb_srcw_test'][a]}
 T_cal = {'Random Forest': float(ml['rf_T']), 'XGBoost': float(ml['xgb_T']), 'CNN': float(cn['cnn_T'])}
+def temperature(p, T):
+    z = np.log(np.clip(p, 1e-9, 1)) / T; z -= z.max(1, keepdims=True); q = np.exp(z); return q / q.sum(1, keepdims=True)
+P_extra['Ensamble (promedio)'] = np.mean([temperature(v, T_cal[k]) for k, v in P.items()], axis=0)
 pred = {k: v.argmax(1) for k, v in {**P, **P_extra}.items()}
 groups = te['group_id'].values
 print(f"Test alineado: n={len(y)} | fuentes: {te['source'].value_counts().to_dict()} | grupos: {len(np.unique(groups))}")
@@ -102,7 +121,7 @@ for a_, b_ in pairs:
     pb = M.paired_bootstrap_diff(y, pred[a_], pred[b_], f1m, n_boot=NB, groups=groups)
     rows.append({'A vs B': f"{a_} vs {b_}", 'ΔF1 (A−B)': pb['diff'], 'IC95 Δ': f"[{pb['ci'][0]:+.3f}, {pb['ci'][1]:+.3f}]",
                  'McNemar b': mc['b'], 'McNemar c': mc['c'], 'p (McNemar)': mc['p_value'], 'diferencia significativa': pb['significant']})
-pair_tab = pd.DataFrame(rows).set_index('A vs B'); print(pair_tab.round(4).to_string())
+pair_tab = pd.DataFrame(rows).set_index('A vs B'); pair_tab['p ajustado (Holm)'] = M.holm(pair_tab['p (McNemar)']); print(pair_tab.round(4).to_string())
 R['pairs'] = pair_tab.reset_index().to_dict('records')''')
 
 nb.md("## 4. Errores por clase, matrices de confusión y costo")
@@ -133,6 +152,37 @@ R['best'] = {'confusion': cm.tolist(), 'errors': errs, 'adjacent_errors': adj, '
              'expected_cost': M.expected_cost(cm), 'ordinal_mae': M.ordinal_mae(y, pred[BEST])}
 R['per_model'] = {k: {'precision': v['precision'], 'recall': v['recall'], 'f1': v['f1'],
                       'cost': M.expected_cost(v['confusion']), 'ordinal_mae': M.ordinal_mae(y, pred[k])} for k, v in S.items()}''')
+
+nb.md(r"""### 4.1 Métricas complementarias, error crítico y vista binaria
+Exactitud balanceada, MCC, kappa cuadrático (las clases son ordinales) y AUC uno contra el
+resto. El error crítico es un Descarte vendido como Premium o Estándar. La vista binaria
+responde a la pregunta operativa «¿sirve de primer filtro para retirar lo dañado?».""")
+nb.code(r'''rows = []
+for name, p in pred.items():
+    proba = {**P, **P_extra}[name]
+    bad = y == 2
+    k_acc = int(np.sum(bad & (p != 2))); lo, hi = M.wilson_interval(k_acc, int(bad.sum()))
+    rows.append({'modelo': name, **M.extended_summary(y, p, proba), 'Descarte aceptado': k_acc,
+                 'IC95 Wilson': f"[{lo:.3f}, {hi:.3f}]",
+                 'recall dañado (binario)': float(np.mean(p[bad] == 2)) if bad.any() else float('nan'),
+                 'sanas retiradas': float(np.mean(p[~bad] == 2))})
+ext = pd.DataFrame(rows).set_index('modelo'); print(ext.round(3).to_string())
+R['extended'] = ext.reset_index().to_dict('records')''')
+
+nb.md(r"""### 4.2 Regla de decisión: máxima probabilidad frente a mínimo costo esperado
+La regla de Bayes elige $\\hat y=\\arg\\min_j\\sum_k P(k\\mid x)\\,C_{kj}$ con probabilidades
+calibradas. La matriz $C$ es ilustrativa: debe fijarla quien vende.""")
+nb.code(r'''val_proba = {'Random Forest': (ml['rf_val'], ml['y_val']), 'XGBoost': (ml['xgb_val'], ml['y_val']),
+             'CNN': (cn['cnn_val'], cn['y_val'])}
+rows = []
+for name, (pv_, yv_) in val_proba.items():
+    for split, proba, yy in [('val', temperature(pv_, T_cal[name]), yv_), ('test', temperature(P[name], T_cal[name]), y)]:
+        for rule, dec in [('máxima probabilidad', proba.argmax(1)), ('mínimo costo', M.min_cost_decision(proba))]:
+            cm_ = M.confusion(yy, dec)
+            rows.append({'modelo': name, 'conjunto': split, 'regla': rule, 'F1-macro': f1m(yy, dec),
+                         'costo esperado': M.expected_cost(cm_), 'Descarte→Premium': int(cm_[2, 0])})
+rules = pd.DataFrame(rows); print(rules.round(3).to_string(index=False))
+R['decision_rules'] = rules.to_dict('records')''')
 
 nb.md(r"""## 5. Calibración y abstención
 Se evalúa en **test** con la temperatura y el umbral ajustados en **validación**. El
@@ -170,8 +220,8 @@ nb.md(r"""## 6. Sobreajuste
 Se compara entrenamiento, validación y test. El F1 de entrenamiento se obtiene con los
 modelos guardados sobre las características/imágenes de train (los recortes de Mixed
 se incluyen si el modelo los usó).""")
-nb.code(r'''Xtr_f, ytr_f = build_feature_matrix(load_manifest('train'), 'train')
-Xva_f, yva_f = build_feature_matrix(load_manifest('val'), 'val')
+nb.code(r'''Xtr_f, ytr_f = build_feature_matrix(load_manifest('train'), 'train', kind=KIND, view=VIEW)
+Xva_f, yva_f = build_feature_matrix(load_manifest('val'), 'val', kind=KIND, view=VIEW)
 rows = []
 for name, f in [('Random Forest', 'random_forest.pkl'), ('XGBoost', 'xgboost.pkl')]:
     mdl = joblib.load(MODELS_DIR / f)
@@ -179,7 +229,7 @@ for name, f in [('Random Forest', 'random_forest.pkl'), ('XGBoost', 'xgboost.pkl
                  'F1 test': f1m(y, pred[name])})
 hist = json.load(open(MODELS_DIR / "cnn_history.json")); be = int(np.argmin(hist['val_loss']))
 tcnn = json.load(open(MODELS_DIR / "cnn_timing.json"))
-rows.append({'modelo': 'CNN', 'F1 train': float('nan'), 'F1 val': val_f1['CNN'], 'F1 test': f1m(y, pred['CNN'])})
+rows.append({'modelo': 'CNN', 'F1 train': float(cn['cnn_train_f1']), 'F1 val': val_f1['CNN'], 'F1 test': f1m(y, pred['CNN'])})
 over = pd.DataFrame(rows).set_index('modelo'); over['brecha train−val'] = over['F1 train'] - over['F1 val']
 print(over.round(4).to_string())
 print(f"\nCNN (época {be+1}): exactitud train {hist['accuracy'][be]:.4f} | val {hist['val_accuracy'][be]:.4f} | "
@@ -215,9 +265,9 @@ Se entrena con **una** fuente y se evalúa en la otra (val+test de la fuente que
 vio). Si el desempeño cae, el modelo aprendió rasgos de la fuente y no solo la calidad.
 Incluye la variante con pesos que equilibran la fuente.""")
 nb.code(r'''mtr = load_manifest('train'); mva = load_manifest('val'); mte = load_manifest('test')
-Xte_f, yte_f, kte = build_feature_matrix(mte, 'test', return_keep=True)
-Xtr_f, ytr_f, ktr = build_feature_matrix(mtr, 'train', return_keep=True)
-Xva_f, yva_f, kva = build_feature_matrix(mva, 'val', return_keep=True)
+Xte_f, yte_f, kte = build_feature_matrix(mte, 'test', return_keep=True, kind=KIND, view=VIEW)
+Xtr_f, ytr_f, ktr = build_feature_matrix(mtr, 'train', return_keep=True, kind=KIND, view=VIEW)
+Xva_f, yva_f, kva = build_feature_matrix(mva, 'val', return_keep=True, kind=KIND, view=VIEW)
 mtr, mva, mte = mtr[ktr].reset_index(drop=True), mva[kva].reset_index(drop=True), mte[kte].reset_index(drop=True)
 proto = joblib.load(MODELS_DIR / "xgboost.pkl")
 par = {k: v for k, v in proto.get_params().items() if v is not None}
@@ -253,6 +303,28 @@ ok = (mte['source'] != 'mixed_seg').values
 auc = float(roc_auc_score(src_te[ok], dom.predict_proba(Xte_f[ok])[:, 1]))
 print(f"AUC para predecir la fuente (test): {auc:.3f}")
 R['source_auc'] = auc''')
+
+nb.md(r"""### 7.3.1 Prueba externa: fotos propias nunca vistas
+Grupos de fotos propias apartados antes de entrenar. Es la estimación más cercana al uso
+real; si cae respecto al test, la diferencia es cambio de dominio.""")
+nb.code(r'''ye = ml['y_external']
+if len(ye):
+    ext_pred = {'Random Forest': ml['rf_external'].argmax(1), 'XGBoost': ml['xgb_external'].argmax(1)}
+    ex_cnn = {p: i for i, p in enumerate(cn['external_path'])}
+    assert all(p in ex_cnn for p in ml['external_path'])
+    ext_pred['CNN'] = cn['cnn_external'][[ex_cnn[p] for p in ml['external_path']]].argmax(1)
+    eg = load_manifest('external').set_index('path').loc[list(ml['external_path']), 'group_id'].values
+    rows = []
+    for name, p in ext_pred.items():
+        lo, hi = M.bootstrap_ci(ye, p, acc, n_boot=NB, groups=eg)
+        rows.append({'modelo': name, 'n': len(ye), 'accuracy': acc(ye, p), 'IC95': f"[{lo:.3f}, {hi:.3f}]",
+                     'F1-macro': f1m(ye, p), 'brecha F1 test−externa': f1m(y, pred[name]) - f1m(ye, p),
+                     **{f'n {c}': int((ye == i).sum()) for i, c in enumerate(QUALITY_CLASSES)}})
+    external = pd.DataFrame(rows).set_index('modelo'); print(external.round(3).to_string())
+    R['external'] = external.reset_index().to_dict('records')
+else:
+    print("PENDIENTE: no hay grupos de fotos propias reservados.")
+    R['external'] = None''')
 
 nb.md("### 7.4 Desempeño por fruta")
 nb.code(r'''rows = []
@@ -310,13 +382,54 @@ nb.code(r'''try:
     wr = np.where(pred['CNN'] != y)[0][:4]
     fig, axes = plt.subplots(2, max(len(wr), 1), figsize=(3.2 * max(len(wr), 1), 6.4), squeeze=False)
     for j, i in enumerate(wr):
-        im = cv2.resize(load_image_rgb(te.loc[i, 'abs_path']), CNN_IMG_SIZE).astype('float32') / 255.0
+        im = cv2.resize(apply_view(load_image_rgb(te.loc[i, 'abs_path']), CNN_VIEW), CNN_IMG_SIZE).astype('float32') / 255.0
         cam, k = gradcam(cnn, im)
         axes[0, j].imshow(im); axes[0, j].axis('off'); axes[0, j].set_title(f"real {QUALITY_CLASSES[y[i]]}\npred {QUALITY_CLASSES[k]}", fontsize=9)
         axes[1, j].imshow(im); axes[1, j].imshow(cam, cmap='jet', alpha=.45); axes[1, j].axis('off')
     plt.tight_layout(); plt.savefig(FIGURES_DIR / "fase5_gradcam.pdf", bbox_inches="tight"); plt.show()
 except Exception as e:
     print("Grad-CAM no disponible:", repr(e))''')
+
+nb.md(r"""### 8.4 Errores comunes a los tres modelos y plantilla de causas
+Si los tres fallan en la misma foto, el problema suele estar en los datos (etiqueta dudosa,
+daño no visible, segmentación) más que en el algoritmo.""")
+nb.code(r'''wrong_all = np.logical_and.reduce([pred[k] != y for k in P])
+any_wrong = np.logical_or.reduce([pred[k] != y for k in P])
+print(f"Fallan los tres: {int(wrong_all.sum())} de {int(any_wrong.sum())} imágenes con algún error")
+tax = te.loc[wrong_all, ['path', 'fruit', 'source', 'quality']].copy()
+tax['causa'] = ''   # etiqueta | segmentación | daño sutil | fondo/luz | otra
+path_c = ANNOTATIONS_DIR / "causas_error.csv"
+if not path_c.exists():
+    tax.to_csv(path_c, index=False); print(f"Plantilla creada: {path_c}")
+causes = pd.read_csv(path_c).fillna('')
+done = causes[causes['causa'] != '']
+print(done['causa'].value_counts().to_string() if len(done) else "PENDIENTE: clasificar las causas a mano.")
+R['common_errors'] = {'all_three': int(wrong_all.sum()), 'any': int(any_wrong.sum()),
+                      'causes': done['causa'].value_counts().to_dict()}''')
+
+nb.md(r"""### 8.5 ¿La respuesta cambia con alteraciones que no cambian la fruta?
+Recompresión JPEG, media resolución, ±20 % de brillo y volteo sobre una muestra de test.""")
+nb.code(r'''from src.app.inference import predict_quality, ML_NAME, CNN_NAME, load_bundle
+bundle = load_bundle()
+def variants(im):
+    ok, enc = cv2.imencode('.jpg', cv2.cvtColor(im, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 40])
+    return {'JPEG 40': cv2.cvtColor(cv2.imdecode(enc, 1), cv2.COLOR_BGR2RGB),
+            'media resolución': cv2.resize(im, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA),
+            'brillo −20 %': np.clip(im * 0.8, 0, 255).astype(np.uint8),
+            'brillo +20 %': np.clip(im * 1.2, 0, 255).astype(np.uint8),
+            'volteo': np.ascontiguousarray(im[:, ::-1])}
+sample = te.sample(min(20 if SMOKE else 150, len(te)), random_state=SEED)
+flips = collections.defaultdict(list)
+for path in sample['abs_path']:
+    im = load_image_rgb(path)
+    for name in (ML_NAME, CNN_NAME):
+        args = dict(kind=bundle.kind, view=bundle.view, cnn_view=bundle.cnn_view)
+        base_idx = predict_quality(im, name, bundle.ml, bundle.cnn, 1.0, **args)[0]
+        for tag, v in variants(im).items():
+            flips[(name, tag)].append(predict_quality(v, name, bundle.ml, bundle.cnn, 1.0, **args)[0] != base_idx)
+rob = pd.DataFrame([{'modelo': m, 'alteración': t, '% que cambia': 100 * np.mean(v)} for (m, t), v in flips.items()])
+print(rob.pivot(index='alteración', columns='modelo', values='% que cambia').round(1).to_string())
+R['robustness'] = rob.to_dict('records')''')
 
 nb.md(r"""## 9. Tamaño
 El tamaño no lo predice un modelo: se **mide** (diámetro equivalente / diagonal) y se
@@ -349,6 +462,40 @@ else:
     print(f"\nPENDIENTE: etiquetado manual de tamaño ({len(man)} de 30 mínimos).")
     R['size']['manual'] = {'estado': 'pendiente'}''')
 
+nb.md(r"""### 9.1 Repetibilidad entre tomas, casos límite y centímetros
+Dos fotos del mismo grupo deberían dar el mismo tamaño. Las frutas a menos de un 3 % de un
+umbral son ambiguas por construcción. Si existe `data/annotations/medidas_cm.csv`
+(columnas `filename`, `objeto`, `diametro_cm`; fotos en `data/raw`, a distancia fija), se
+estima el factor a centímetros y se valida dejando una fruta fuera.""")
+nb.code(r'''alld = pd.concat([load_manifest(s) for s in ('train', 'val', 'test')], ignore_index=True)
+alld = alld[alld['source'] != 'mixed_seg']
+multi = alld.groupby('group_id').filter(lambda g: len(g) > 1)
+if len(multi):
+    cons = float((multi.groupby('group_id')['size'].nunique() == 1).mean())
+    cvar = float(multi.groupby('group_id')['diameter_norm'].agg(lambda d: d.std() / d.mean()).median())
+    print(f"Grupos con varias tomas: {multi['group_id'].nunique()} | misma clase en todas: {100*cons:.1f}% | CV mediano del diámetro: {100*cvar:.1f}%")
+    R['size']['repeatability'] = {'groups': int(multi['group_id'].nunique()), 'same_class_pct': 100 * cons, 'median_cv_pct': 100 * cvar}
+q33, q66 = load_size_thresholds()
+near = np.minimum(np.abs(te['diameter_norm'] - q33) / q33, np.abs(te['diameter_norm'] - q66) / q66) < 0.03
+print(f"Test a menos de 3 % de un umbral: {100*near.mean():.1f}%")
+R['size']['near_threshold_pct'] = float(100 * near.mean())
+
+path_cm = ANNOTATIONS_DIR / "medidas_cm.csv"
+if path_cm.exists():
+    from src.config import RAW_DIR
+    from src.data.segmentation import segment_fruit
+    med = pd.read_csv(path_cm)
+    med['d'] = [segment_fruit(load_image_rgb((RAW_DIR / f).resolve()), fix_polarity=SEGMENT_FIX_POLARITY).diameter_norm
+                for f in med['filename']]
+    loo = scale.leave_one_object_out(med['d'], med['diametro_cm'], med['objeto'])
+    k = scale.fit_factor(med['d'], med['diametro_cm'])
+    json.dump({'cm_per_unit': k, **loo}, open(MODELS_DIR / "scale.json", "w"), indent=1)
+    print(f"Factor k = {k:.2f} cm | error absoluto medio {loo['mae_cm']:.2f} cm | sesgo {loo['bias_cm']:+.2f} cm (n={loo['n']}, frutas={loo['objects']})")
+    R['size']['cm'] = {'k': k, **loo}
+else:
+    print("PENDIENTE: no hay medidas con regla; el tamaño se reporta solo como relativo al encuadre.")
+    R['size']['cm'] = {'estado': 'pendiente'}''')
+
 nb.md(r"""## 10. Latencia de extremo a extremo con los modelos reales
 Imagen → segmentación → características → modelo → decisión, medida con el mismo código
 que usa la aplicación (`src.app.inference.analyze`).""")
@@ -357,9 +504,9 @@ from src.models.profiling import latency_ms
 thr_sz = load_size_thresholds()
 ml_best = joblib.load(MODELS_DIR / "best_quality_ml.pkl")
 imgs = [load_image_rgb(p) for p in te['abs_path'].head(40 if SMOKE else 100)]; imgs = [i for i in imgs if i is not None]
-lat = {'ML': latency_ms(lambda im: analyze(im, ML_NAME, ml_best, None, thr_sz), [(i,) for i in imgs])}
+lat = {'ML': latency_ms(lambda im: analyze(im, ML_NAME, ml_best, None, thr_sz, **bundle.options()), [(i,) for i in imgs])}
 try:
-    lat['CNN'] = latency_ms(lambda im: analyze(im, CNN_NAME, ml_best, cnn, thr_sz), [(i,) for i in imgs])
+    lat['CNN'] = latency_ms(lambda im: analyze(im, CNN_NAME, ml_best, cnn, thr_sz, **bundle.options()), [(i,) for i in imgs])
 except Exception as e:
     print("CNN no medida:", repr(e))
 for k, v in lat.items(): print(f"{k}: mediana {v['median_ms']:.1f} ms | p95 {v['p95_ms']:.1f} ms (n={v['n']}) — objetivo < {TARGETS['latency_ms']:.0f} ms")

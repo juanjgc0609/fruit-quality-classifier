@@ -79,10 +79,36 @@ def build(root: Path, n: int, seed: int = 0):
                 cv2.imwrite(str(d / f"mixed_{i:03d}.jpg"), cv2.cvtColor(canvas, cv2.COLOR_RGB2BGR))
 
 
+def add_defects(root: Path, seed: int = 1):
+    """Casos que la auditoría debe detectar, más medidas y fotos fuera de catálogo."""
+    rng = np.random.default_rng(seed)
+    good = sorted((root / "data/external/Good Quality_Fruits/Apple_Good").glob("*.jpg"))
+    bad = root / "data/external/Bad Quality_Fruits/Apple_Bad"
+    (good[0].parent / "copia_exacta.jpg").write_bytes(good[0].read_bytes())
+    (bad / "contradictoria.jpg").write_bytes(good[1].read_bytes())
+    img = cv2.imread(str(good[2]))
+    cv2.imwrite(str(good[2].parent / "girada.jpg"), np.ascontiguousarray(np.rot90(img)))
+    cv2.imwrite(str(good[2].parent / "gris.jpg"), cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
+    (good[2].parent / "ilegible.jpg").write_bytes(b"no es una imagen")
+
+    own = sorted((root / "data/raw").rglob("*.jpg"))[:36]
+    ann = root / "data/annotations"
+    ann.mkdir(parents=True, exist_ok=True)
+    lines = ["filename,objeto,diametro_cm"]
+    for i, p in enumerate(own):
+        lines.append(f"{p.relative_to(root / 'data/raw').as_posix()},f{i // 3},{rng.uniform(5, 9):.1f}")
+    (ann / "medidas_cm.csv").write_text("\n".join(lines) + "\n")
+    unk = root / "data/external_unknown"
+    unk.mkdir(parents=True, exist_ok=True)
+    for i in range(8):
+        cv2.imwrite(str(unk / f"otro_{i}.jpg"), rng.integers(0, 256, (120, 120, 3), dtype=np.uint8))
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", required=True)
     ap.add_argument("--n", type=int, default=40)
     a = ap.parse_args()
     build(Path(a.root), a.n)
+    add_defects(Path(a.root))
     print("dataset sintético en", a.root)

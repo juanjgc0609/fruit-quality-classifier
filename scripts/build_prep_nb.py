@@ -70,6 +70,19 @@ if with_gps:
 else:
     print("No se encontró GPS en las fotos propias.")''')
 
+nb.md(r"""### 1.2 Auditoría de archivos
+Se excluyen, y se listan en `data/processed/excluded.csv`: ilegibles, muy pequeñas,
+casi negras o quemadas, sin color (copias en gris), con marca de imagen generada por IA
+en sus metadatos, copias exactas (SHA-256) y copias exactas con etiquetas
+contradictorias (se eliminan todas, porque no se sabe cuál es la correcta).""")
+nb.code(r'''from src.data.audit import audit
+usable, dropped = audit(raw)
+print(f"Utilizables: {len(usable)} | excluidas: {len(dropped)}")
+if len(dropped):
+    print(pd.crosstab(dropped['motivo'], dropped['source']))
+SUMMARY['audit'] = {'usable': int(len(usable)), 'excluded': {k: int(v) for k, v in dropped['motivo'].value_counts().items()}}
+raw = usable''')
+
 nb.md(r"""## 2. Balanceo por tope
 Dos topes: (a) por **fruta × calidad × fuente** para que ninguna fuente aporte casi
 toda una clase, y (b) por **fruta × calidad** para que ninguna fruta domine
@@ -110,24 +123,67 @@ if V > 0.3:
     print("ADVERTENCIA: la fuente está fuertemente asociada a la clase. Interprete con cautela cualquier "
           "métrica global y use la evaluación por fuente y el experimento leave-one-source-out (Fase 5).")''')
 
-nb.md(r"""## 3. Anti-fuga: casi-duplicados y partición agrupada 70/15/15
-El dataset trae ráfagas de la misma fruta. Se agrupan con *perceptual hash* (dHash,
-Hamming ≤ 5) y la partición se hace **por grupo**, estratificada por clase.""")
-nb.code(r'''from src.data.dedup import assign_groups
+nb.md(r"""## 3. Anti-fuga: casi-duplicados, copias giradas y ráfagas
+El dataset trae varias fotos de la misma fruta. Si una cae en train y otra en test, el
+modelo reconoce el ejemplar y la métrica sube sin que haya aprendido calidad. Se agrupan
+en una sola unidad las imágenes (a) casi idénticas (dHash, Hamming ≤ 5), (b) iguales tras
+rotarlas o voltearlas y (c) tomadas en la misma carpeta con ≤ 3 s de diferencia y parecido
+moderado. La partición se hace **por grupo**. Una parte de los grupos formados solo por
+fotos propias se aparta como **prueba externa**, que ningún modelo ve.""")
+nb.code(r'''from src.config import OWN_EXTERNAL_RATIO
 capped = capped.copy()
-capped['group_id'] = assign_groups(capped['abs_path'].tolist())
+capped['group_id'] = prep.group_images(capped)
 print(f"{len(capped)} imágenes -> {capped['group_id'].nunique()} grupos")
 sizes = capped.groupby('group_id').size()
 print(f"Tamaño de grupo: mediana {sizes.median():.0f}, máximo {sizes.max()}, "
       f"imágenes en grupos con >1 imagen: {100*(capped['group_id'].map(sizes)>1).mean():.1f}%")
-print("\n% de imágenes en ráfagas por fuente:")
+if sizes.max() > 0.05 * len(capped):
+    print("ADVERTENCIA: hay un grupo con más del 5 % de las imágenes; revise si el criterio está uniendo frutas distintas.")
+print("\n% de imágenes en grupos por fuente:")
 print((100 * capped.assign(burst=capped['group_id'].map(sizes) > 1).groupby('source')['burst'].mean()).round(1))
+mixed_labels = capped.groupby('group_id')['quality'].nunique()
+print(f"Grupos con más de una etiqueta de calidad: {int((mixed_labels > 1).sum())} (revisar a mano)")
 
-split_df = prep.grouped_split(capped)
-print(pd.crosstab(split_df['quality'], split_df['split']).reindex(QUALITY_CLASSES)[['train','val','test']])
+split_df = prep.grouped_split(capped, OWN_EXTERNAL_RATIO)
+print(pd.crosstab(split_df['quality'], split_df['split']).reindex(QUALITY_CLASSES))
 span = split_df.groupby('group_id')['split'].nunique()
 assert (span > 1).sum() == 0
 print("\nGrupos que cruzan más de una partición: 0")''')
+
+nb.md(r"""### 3.0 Sensibilidad de los grupos y revisión visual
+Un criterio demasiado laxo une frutas distintas y deja particiones deformadas; uno
+demasiado estricto reparte ráfagas entre train y test. **Antes de seguir, mire la galería:**
+cada fila debe mostrar la misma fruta. Si no, ajuste `PIXEL_DIFF` en `src/data/dedup.py`.""")
+nb.code(r'''from src.data import dedup
+paths = capped['abs_path'].tolist()
+rows = []
+for d in (10, 20, 30):
+    g = dedup.assign_groups(paths, pixel_diff=d)
+    c = pd.Series(g).value_counts()
+    rows.append({'PIXEL_DIFF': d, 'grupos': len(c), 'grupo mayor': int(c.iloc[0]),
+                 '% imágenes agrupadas': round(100 * float(c[c > 1].sum()) / len(g), 1)})
+print(pd.DataFrame(rows).to_string(index=False))
+SUMMARY['group_sensitivity'] = rows
+
+largest = sizes[sizes > 1].sort_values(ascending=False).head(5).index
+if len(largest):
+    fig, axes = plt.subplots(len(largest), 6, figsize=(12, 2.1 * len(largest)), squeeze=False)
+    for row, gid in zip(axes, largest):
+        members = capped[capped['group_id'] == gid]
+        picks = members.sample(min(6, len(members)), random_state=SEED)
+        for ax in row: ax.axis('off')
+        for ax, (_, r) in zip(row, picks.iterrows()):
+            ax.imshow(load_image_rgb(r['abs_path'])); ax.set_title(f"grupo {gid} (n={len(members)})", fontsize=8)
+    plt.tight_layout(); plt.savefig(FIGURES_DIR / "fase3_grupos.pdf", bbox_inches="tight"); plt.show()''')
+
+nb.md(r"""### 3.1 ¿Cuántas fotos de prueba habrían tenido una gemela en entrenamiento?
+Se compara con una partición aleatoria por imagen, la que usaría un proyecto sin agrupar.""")
+nb.code(r'''rand = prep.stratified_split(capped)
+tr_groups = set(rand.loc[rand['split'] == 'train', 'group_id'])
+leak = float(rand.loc[rand['split'] == 'test', 'group_id'].isin(tr_groups).mean())
+print(f"Partición aleatoria: {100*leak:.1f}% del test con una imagen de su mismo grupo en train. Partición agrupada: 0 %.")
+SUMMARY['leakage'] = {'random_split_test_with_twin_pct': 100 * leak, 'grouped_pct': 0.0,
+                      'groups': int(capped['group_id'].nunique()), 'max_group': int(sizes.max())}''')
 
 nb.md(r"""## 4. Segmentación y tamaño
 ### 4.1 Corrección de polaridad de Otsu
@@ -276,6 +332,13 @@ if len(done) >= 30:
 else:
     print(f"PENDIENTE: {len(done)} imágenes etiquetadas por ambos (mínimo 30).")
     SUMMARY['human_validation'] = {'n': int(len(done)), 'estado': 'pendiente'}''')
+
+nb.md(r"""### 6.2 Terciles de tamaño por fruta
+Un banano y una lima no comparten escala: además de los terciles globales se aprenden
+terciles por fruta, que la aplicación usa cuando conoce la fruta.""")
+nb.code(r'''by_fruit = json.loads((PROCESSED_DIR / "size_thresholds_by_fruit.json").read_text())
+print(pd.DataFrame(by_fruit, index=['q33', 'q66']).T.round(3))
+SUMMARY['size_thresholds_by_fruit'] = by_fruit''')
 
 nb.md("## 7. Validaciones de integridad")
 nb.code(r'''tr = df[df['split']=='train']; va = df[df['split']=='val']; te = df[df['split']=='test']
