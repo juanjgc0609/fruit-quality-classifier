@@ -52,4 +52,11 @@ El tamaño **no** se anota: se calcula. Se segmenta la fruta (Otsu + morfología
 
 ## Partición
 
-70/15/15 por **grupos de casi-duplicados** (hash perceptual dHash, distancia de Hamming ≤ 5) y estratificada por clase, con semilla 42. Antes se limita a 400 imágenes por especie y clase para evitar que la granada domine Premium. Ningún grupo aparece en dos particiones.
+Antes de partir se excluyen archivos inválidos, copias exactas y etiquetas contradictorias
+(`src/data/audit.py`). Luego se limita por especie, clase y fuente, y se agrupan los
+casi-duplicados, las copias giradas o volteadas y las ráfagas (`src/data/dedup.py`). La
+partición 70/15/15 se hace por grupo, estratificada por clase, con semilla 42. El 30 % de
+los grupos formados solo por fotos propias se aparta como prueba externa. Ningún grupo
+aparece en dos particiones.
+
+Criterios y plantillas de anotación: [`docs/GUIA_ANOTACION.md`](../docs/GUIA_ANOTACION.md).

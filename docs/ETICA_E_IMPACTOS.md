@@ -2,6 +2,9 @@
 
 Marco de referencia: *ACM Code of Ethics and Professional Conduct* (2018), principios 1.1 (bienestar), 1.2 (evitar el daño), 1.3 (honestidad), 1.4 (equidad), 1.5 (respeto por el trabajo ajeno), 1.6 (privacidad) y 2.5 (evaluación completa de sistemas y riesgos); y la Ley 1581 de 2012 de Colombia (protección de datos personales). Cada medida indica su **estado**: *aplicada* (hay evidencia en el repositorio), *implementada* (código y pruebas disponibles, pendiente de ejecutarse sobre los datos reales) o *protocolo* (norma de trabajo para futuras capturas, sin evidencia de ejecución).
 
+> Las cifras de este documento son de la ejecución anterior. Actualícelas con
+> `reports/figures/report_numbers.json` tras ejecutar el pipeline sobre los datos reales.
+
 ## 1. Decisiones éticas
 
 | Situación | Principio | Medida | Estado y evidencia |
@@ -30,3 +33,28 @@ Marco de referencia: *ACM Code of Ethics and Professional Conduct* (2018), princ
 - **Viabilidad técnica.** XGBoost supera los umbrales definidos en la fase 1 (accuracy ≥ 0,88, F1-macro ≥ 0,85, recall de Descarte ≥ 0,92, latencia < 500 ms).
 - **Riesgo residual.** 23 de 353 Descartes (6,5 %) se clasifican como una clase mejor, y 10 de ellos como Premium. Con 1076 imágenes de prueba el intervalo de confianza del accuracy es de aproximadamente ±1,8 puntos, así que no hay base para afirmar mejoría frente a RF o la CNN.
 - **Decisión.** El sistema es apto como apoyo con revisión humana de los "No seguro" y de todo Descarte. No es apto como inspector sanitario autónomo ni para generalizar a otras variedades sin reentrenar.
+
+## 4. Matriz antes y después de los resultados
+
+La columna «medido» se completa tras la ejecución sobre los datos reales.
+
+| Riesgo previsto | Mitigación | Métrica que lo vigila | Medido |
+|---|---|---|---|
+| Descarte vendido como apto | Abstención, aviso por mínimo costo, revisión si los modelos discrepan | Descartes aceptados, con intervalo de Wilson | Pendiente |
+| El modelo aprende la fuente o el fondo | Topes por fuente y controles de atajo | Leave-one-source-out, AUC de fuente, F1 de los controles | Pendiente |
+| Peor desempeño en alguna fruta | Reporte por fruta | Exactitud y errores por fruta | Pendiente |
+| Falla con fotos locales | Prueba externa y registro de correcciones | Brecha de F1 entre test y externa | Pendiente |
+| Consumo de energía | Modelos livianos en CPU | kWh estimados | Pendiente |
+
+## 5. Marco profesional
+
+- Ley 842 de 2003 (Código de Ética Profesional de la Ingeniería, Colombia): el ingeniero
+  responde por la veracidad de lo que certifica; el sistema no certifica inocuidad.
+- ODS 12, meta 12.3: reducir pérdidas de alimentos. Es un objetivo al que la herramienta
+  puede contribuir; no se ha medido ninguna reducción.
+
+## 6. Declaración de uso de herramientas de IA
+
+En la revisión de este repositorio se usó Claude (Anthropic) para reescribir código,
+notebooks, pruebas y documentación. Las decisiones y los resultados deben ser
+verificados y asumidos por los autores.

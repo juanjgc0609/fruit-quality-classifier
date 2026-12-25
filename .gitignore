@@ -58,3 +58,6 @@ reports/final/*.fls
 reports/final/*.fdb_latexmk
 reports/final/*.bbl
 reports/final/*.blg
+
+# Registro local de la aplicación
+data/annotations/correcciones.csv

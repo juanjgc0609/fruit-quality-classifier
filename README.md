@@ -26,12 +26,12 @@ Recall de Descarte con XGBoost: 0,935. Los errores se concentran en clases adyac
 |---|---|---|
 | 1. Comprensión del negocio | `notebooks/1_business_understanding/` | Problema, objetivos, criterios de éxito, riesgos, diagrama CRISP-DM |
 | 2. Comprensión de los datos | `notebooks/2_data_understanding/EDA.ipynb` | Inventario, desbalance, calidad de imagen, pruebas estadísticas, domain shift |
-| 3. Preparación | `notebooks/3_data_preparation/preprocessing.ipynb`, `src/data/` | Cap por fruta × clase, casi-duplicados (dHash), partición agrupada 70/15/15, tamaño por segmentación, recortes de Mixed |
+| 3. Preparación | `notebooks/3_data_preparation/preprocessing.ipynb`, `src/data/` | Auditoría de archivos, topes, casi-duplicados y ráfagas, partición agrupada y prueba externa, tamaño por segmentación, recortes de Mixed |
 | 4. Modelado | `notebooks/4_modeling/ml_models.ipynb`, `cnn.ipynb`, `src/features/` | Random Forest, XGBoost, CNN, ablation |
 | 5. Evaluación | `notebooks/5_evaluation/model_evaluation.ipynb`, `src/models/metrics.py` | Comparación con la línea base, matrices, errores, desglose por fuente |
 | 6. Despliegue | `src/app/` ([`docs/DESPLIEGUE.md`](docs/DESPLIEGUE.md)) | Aplicación Streamlit con carga de imagen o cámara y abstención por confianza |
 
-Documentación adicional: [`docs/ETICA_E_IMPACTOS.md`](docs/ETICA_E_IMPACTOS.md) (dilemas, principios, medidas y matriz de impactos), [`docs/MODEL_CARD.md`](docs/MODEL_CARD.md), [`docs/AUDITORIA_Y_CORRECCIONES.md`](docs/AUDITORIA_Y_CORRECCIONES.md) (hallazgos, correcciones y limitaciones conocidas), [`data/README.md`](data/README.md) (datos y criterios de etiquetado).
+Documentación adicional: [`docs/DECISIONES.md`](docs/DECISIONES.md), [`docs/GUIA_ANOTACION.md`](docs/GUIA_ANOTACION.md), [`docs/ETICA_E_IMPACTOS.md`](docs/ETICA_E_IMPACTOS.md) (dilemas, principios, medidas y matriz de impactos), [`docs/MODEL_CARD.md`](docs/MODEL_CARD.md), [`docs/AUDITORIA_Y_CORRECCIONES.md`](docs/AUDITORIA_Y_CORRECCIONES.md) (hallazgos, correcciones y limitaciones conocidas), [`data/README.md`](data/README.md) (datos y criterios de etiquetado).
 
 El informe IEEE está en [`reports/final/`](reports/final/) y el guion del video en [`reports/final/guion_video.md`](reports/final/guion_video.md).
 
@@ -48,7 +48,8 @@ pip install -r requirements-dev.txt                                    # pytest
 2. **Entrenamiento.** Ejecutar en orden los notebooks de las fases 2 a 5 (`Run All`). La fase 3 genera `data/processed/manifest_*.csv`; la fase 4 guarda los modelos en `models/saved/` (`best_quality_ml.pkl`, `cnn_quality.keras`).
 3. **Pruebas automáticas** (no requieren los datos): `python -m pytest -q`.
 4. **Aplicación:** `streamlit run src/app/app.py` (requiere los modelos del paso 2).
-5. **Latencia:** `python scripts/benchmark_inference.py --images 200`.
+5. **Clasificar una carpeta:** `python scripts/predict.py CARPETA --out resultados.csv`.
+   **Latencia:** `python scripts/benchmark_inference.py --images 200`.
 6. **Todo en orden:** `python scripts/run_all.py` ejecuta las fases 2 a 6, guarda las salidas en los notebooks y exporta figuras y cifras a `reports/figures/`.
 7. **Informe:** `cd reports/final && latexmk -pdf informe.tex` (ver `reports/final/README.md`).
 
@@ -58,7 +59,7 @@ Semilla global: `SEED = 42` (`src/config.py`). Los notebooks se generan con los 
 
 ```
 data/annotations/   etiquetas (labels.csv) y plantilla de anotación propia
-notebooks/          fases 1 a 5 de CRISP-DM, ejecutados
+notebooks/          fases 1 a 6 de CRISP-DM
 src/                config, datos (dedup, segmentación, privacidad), características, métricas, selección, app
 tests/              pruebas unitarias (pytest) sobre imágenes sintéticas
 docs/               ética e impactos, despliegue, ficha del modelo, auditoría

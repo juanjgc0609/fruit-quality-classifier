@@ -24,7 +24,16 @@ Requiere `models/saved/best_quality_ml.pkl`, `data/processed/size_thresholds.jso
 - **Entrada:** subir imagen (jpg, png) o tomar una foto con la cámara web.
 - **Salida:** calidad (Premium, Estándar, Descarte o *No seguro*), confianza, tamaño y probabilidades por clase.
 - **Umbral de confianza:** 0,60 por defecto (`LOW_CONFIDENCE_THRESHOLD`), ajustable en la barra lateral.
-- **Privacidad:** la imagen se procesa en memoria; la aplicación no escribe en disco.
+- **Privacidad:** la imagen se procesa en memoria; la aplicación no guarda imágenes.
+
+- **Fruta:** reconocida o elegida por el usuario; define los terciles de tamaño.
+- **Revisión:** se pide también si los dos modelos discrepan o la fruta no se reconoce.
+- **Correcciones:** el operario puede registrar la clase correcta en
+  `data/annotations/correcciones.csv`, sin guardar la imagen.
+- **Lotes:** `python scripts/predict.py CARPETA --out resultados.csv`.
+
+El rechazo de frutas desconocidas se basa en la confianza de un clasificador y puede no
+detectar objetos ajenos; mídalo con `data/external_unknown/` antes de confiar en él.
 
 ## Latencia
 
