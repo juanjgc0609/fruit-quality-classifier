@@ -1,21 +1,13 @@
-"""Genera y ejecuta notebooks/2_data_understanding/EDA.ipynb (dataset combinado).
+"""Genera notebooks/2_data_understanding/EDA.ipynb (FRUIT_EXECUTE=1 para ejecutarlo).
 
-EDA exhaustiva sobre el dataset COMBINADO real (Kaggle `data/external` + propio
-`data/raw`), escaneando carpetas (sin depender de labels.csv). Integra todos los
-análisis del cuaderno EDA_COMPLETO_clean adaptados a nuestra taxonomía
-(Estándar = carpetas Regular reales; Mixed se analiza pero no es clase de entreno).
+EDA sobre el dataset combinado (Kaggle `data/external` + propio `data/raw`),
+escaneando carpetas. Las conclusiones se calculan a partir de los datos.
 """
-import nbformat as nbf
-from nbformat.v4 import new_notebook, new_markdown_cell, new_code_cell
-from nbconvert.preprocessors import ExecutePreprocessor
-from pathlib import Path
+from _nbtools import BOOT, NB, ROOT
 
-ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "notebooks/2_data_understanding/EDA.ipynb"
-
-cells = []
-M = lambda s: cells.append(new_markdown_cell(s))
-C = lambda s: cells.append(new_code_cell(s))
+nb = NB()
+M, C = nb.md, nb.code
 
 M("""# Fase 2 — Comprensión y Análisis Exploratorio de los Datos (EDA)
 **Proyecto:** FruitVision — Clasificación de Calidad de Frutas
@@ -40,11 +32,7 @@ recolección propia (`data/raw`), escaneando carpetas.
 
 # 0. Setup
 M("## 0. Configuración del entorno")
-C("""import sys, pathlib, random, math
-ROOT = pathlib.Path.cwd()
-while not (ROOT / "src").exists() and ROOT != ROOT.parent:
-    ROOT = ROOT.parent
-sys.path.insert(0, str(ROOT))
+C(BOOT + r"""import random, math
 import numpy as np, pandas as pd, cv2
 import matplotlib.pyplot as plt, seaborn as sns
 from scipy.stats import ks_2samp, kruskal, mannwhitneyu
@@ -250,7 +238,7 @@ for name,folders in groups.items():
 X=np.array(X); lab=np.array(lab)
 Xs=StandardScaler().fit_transform(X)
 pca=PCA(2,random_state=SEED).fit_transform(Xs)
-tsne=TSNE(2,perplexity=30,init='pca',random_state=SEED).fit_transform(Xs)
+tsne=TSNE(2,perplexity=min(30,(len(Xs)-1)/3),init='pca',random_state=SEED).fit_transform(Xs)
 fig,ax=plt.subplots(1,2,figsize=(15,6))
 for emb,a,t in [(pca,ax[0],'PCA'),(tsne,ax[1],'t-SNE')]:
     for name,c in [('Limpias','#3498db'),('Mixed','#9b59b6')]:
@@ -265,10 +253,10 @@ def bhatt(p,q): return float(np.sum(np.sqrt((p+1e-10)*(q+1e-10))))
 pm=X[lab=='Mixed'].mean(0); pr=X[lab=='Limpias'].mean(0); pm/=pm.sum(); pr/=pr.sum()
 print(f"Jensen–Shannon (Mixed  Limpias): {jsd(pm,pr):.4f}   (0=idénticas, 1=disjuntas)")
 print(f"Bhattacharyya  (Mixed  Limpias): {bhatt(pm,pr):.4f}   (1=idénticas, 0=disjuntas)")
-print("\\n Mixed solapa fuertemente con las clases limpias en color/textura:")
-print("  usarla como clase directa metería ruido de etiqueta. Por eso en Fase 3 se")
-print("  segmenta en frutas individuales, se re-etiqueta por daño (NTC-4580) y va")
-print("  SOLO a enriquecer train. La clase Estándar usa las carpetas Regular reales.")""")
+print("\\nMixed tiene varias frutas por foto, así que no tiene una etiqueta de calidad propia.")
+print("En Fase 3 se segmenta en frutas, se reetiqueta con una heurística de daño (no validada")
+print("contra una norma) y se usa SOLO en train; su utilidad se decide con validación.")
+JSD_MIXED, BHATT_MIXED = jsd(pm,pr), bhatt(pm,pr)""")
 
 # 6. RGB
 M("## 6. Espacio de color RGB — histograma promedio por clase")
@@ -289,6 +277,18 @@ for ci in range(3): ax[ci].set_title(f"Canal {chan[ci]}"); ax[ci].legend(fontsiz
 plt.tight_layout(); plt.savefig(FIGURES_DIR/"fase2_rgb.pdf", bbox_inches="tight"); plt.show()""")
 
 # 7. examples already in 2.4 taxonomy; 8 Kruskal
+M("""## 6.1 Fuente frente a clase
+Si una clase proviene casi toda de una fuente, el modelo puede aprender la fuente.
+Se cuantifica con χ² y V de Cramér.""")
+C("""from src.models.metrics import cramers_v
+ct = pd.crosstab(train_q['quality'], train_q['source']).reindex(QUALITY_CLASSES).fillna(0)
+V, chi2, dof, p_sc = cramers_v(ct.values)
+share = ct.div(ct.sum(1), axis=0).mul(100).round(1)
+print(share.to_string())
+print(f"\\nχ²({dof})={chi2:.1f}  p={p_sc:.2e}  V de Cramér={V:.3f}")
+sns.heatmap(share, annot=True, fmt='.1f', cmap='Blues'); plt.title('% de cada clase por fuente')
+plt.tight_layout(); plt.savefig(FIGURES_DIR/"fase2_fuente_clase.pdf", bbox_inches="tight"); plt.show()""")
+
 M("## 7. Tests estadísticos de diferencias entre clases (Kruskal–Wallis)")
 C("""print("H₀: las 3 clases tienen la misma distribución de la propiedad\\n")
 for m in ['brightness','contrast','saturation']:
@@ -313,41 +313,26 @@ print("\\n Si difieren, hay domain shift  en Fase 5 evaluamos el desempeño por 
 
 # 9. summary
 M("## 9. Resumen ejecutivo del EDA")
-C("""print('═'*64)
-print('  RESUMEN EJECUTIVO — EDA FruitVision (CRISP-DM Fase 2)')
-print('═'*64)
-print(f'''
-1. ESCALA
-   Total imágenes  : {len(df):,}  (Kaggle {(df.source=='Kaggle').sum():,} + Propio {(df.source=='Propio').sum():,})
-   Frutas          : {df.fruit.nunique()}   Clases entrenamiento: 3 (+ Mixed aparte)
-
-2. DESBALANCEO
-   Premium {cc['Premium']:,} | Estándar {cc['Estándar']:,} | Descarte {cc['Descarte']:,}
-   Imbalance Ratio : {ir:.2f}x   cap por fruta×clase + class_weight (Fase 3)
-
-3. MIXED (multi-fruta)
-   Espacialmente DISTINTA (KS p≪0.05) y con alto solapamiento de color (Bhatt~0.9)
-    no es clase directa; se segmenta + re-etiqueta por daño (Fase 3, solo train)
-
-4. SEÑAL DISCRIMINANTE
-   Brillo/contraste/saturación difieren entre clases (Kruskal–Wallis p≪0.05)
-
-5. DOMAIN SHIFT
-   Propio vs Kaggle difieren (Mann–Whitney)  evaluación por fuente en Fase 5
-''')""")
+C("""ks_p = {m: ks_2samp(mixed[m], rest[m]).pvalue for m in ['width','height','aspect_ratio']}
+kw_p = {m: kruskal(*[sdf[sdf.quality==q][m] for q in QUALITY_CLASSES]).pvalue for m in ['brightness','contrast','saturation']}
+mw_p = {m: mannwhitneyu(cmp[cmp.source=='Kaggle'][m], cmp[cmp.source=='Propio'][m]).pvalue for m in kw_p}
+sig = lambda d: [k for k, v in d.items() if v < 0.05] or ['ninguna']
+print('RESUMEN DEL EDA (calculado con los datos cargados)')
+print(f"1. Escala: {len(df):,} imágenes (Kaggle {(df.source=='Kaggle').sum():,}, propio {(df.source=='Propio').sum():,}), {df.fruit.nunique()} frutas")
+print(f"2. Desbalance: {cc.to_dict()} | razón {ir:.2f}")
+print(f"3. Mixed frente a limpias, dimensiones distintas (KS, p<0,05): {sig(ks_p)} | JSD={JSD_MIXED:.3f}, Bhattacharyya={BHATT_MIXED:.3f}")
+print(f"4. Propiedades que difieren entre clases (Kruskal-Wallis): {sig(kw_p)}")
+print(f"5. Propiedades que difieren entre fuentes (Mann-Whitney): {sig(mw_p)}")
+print(f"6. Asociación fuente-clase: V de Cramér={V:.3f}")""")
 
 M("""## 10. Conclusiones  decisiones para Fase 3
 - Dataset **combinado** (Kaggle + propio); **Estándar = carpetas Regular reales**.
 - **Cap por fruta×calidad** (corrige Pomegranate) + `class_weight`.
 - **Split agrupado anti-fuga** (perceptual hash) — evita casi-duplicados entre splits.
-- **Mixed**: segmentación individual + re-etiquetado por daño (NTC-4580), solo a train.
+- **Mixed**: segmentación individual + reetiquetado por heurística de daño, solo a train.
+- **Fuente frente a clase**: tope por fuente y evaluación entre fuentes (Fase 5).
 - **Tamaño** por segmentación (diámetro normalizado, terciles en train).
 
  **Siguiente:** Fase 3 — Preparación.""")
 
-nb = new_notebook(cells=cells)
-nb.metadata.kernelspec = {"display_name":"Python (fruit-quality)","language":"python","name":"fruit-quality"}
-OUT.parent.mkdir(parents=True, exist_ok=True)
-ExecutePreprocessor(timeout=2400, kernel_name="fruit-quality").preprocess(nb, {"metadata": {"path": str(OUT.parent)}})
-nbf.write(nb, str(OUT))
-print("OK ->", OUT)
+nb.write(OUT, timeout=2400)

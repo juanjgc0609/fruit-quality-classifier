@@ -1,272 +1,321 @@
-"""Genera y ejecuta notebooks/3_data_preparation/preprocessing.ipynb."""
-import nbformat as nbf
-from nbformat.v4 import new_notebook, new_markdown_cell, new_code_cell
-from nbconvert.preprocessors import ExecutePreprocessor
-from pathlib import Path
+"""Genera notebooks/3_data_preparation/preprocessing.ipynb (FRUIT_EXECUTE=1 para ejecutarlo)."""
+from _nbtools import BOOT, NB, ROOT
 
-ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "notebooks/3_data_preparation/preprocessing.ipynb"
+nb = NB()
 
-cells = []
-M = lambda s: cells.append(new_markdown_cell(s))
-C = lambda s: cells.append(new_code_cell(s))
-
-M("""# Fase 3 — Preparación de los Datos
-**Proyecto:** FruitVision — Clasificación de Calidad de Frutas
+nb.md(r"""# Fase 3 — Preparación de los datos
+**Proyecto:** FruitVision — Clasificación de calidad y tamaño de frutas
 
 ---
-Combina **dos fuentes** y produce un conjunto limpio, balanceado y dividido,
-con **estimación de tamaño** por segmentación:
+Produce un conjunto limpio, **sin fuga**, con las dos fuentes bajo control, y
+documenta cada decisión con evidencia. Cambios frente a la versión original del
+proyecto, y por qué:
 
-- **Kaggle** (`data/external`): GoodPremium, BadDescarte. La carpeta **Mixed se
-  EXCLUYE** (varias frutas por foto, fondo no uniforme  se reserva para el
-  ejercicio de segmentación).
-- **Dataset propio** (`data/raw`): GoodPremium, **RegularEstándar**, BadDescarte.
+| Problema detectado | Qué se hace aquí |
+|---|---|
+| Fuente y clase confundidas (casi todo Estándar viene de una fuente) | Tope por *fruta × calidad × fuente*, diagnóstico χ²/V de Cramér y evaluación por fuente |
+| Segmentación devolvía la imagen completa con fondo claro | Corrección de polaridad de Otsu; se mide la tasa de *fallback* antes y después |
+| Tamaño sin verificación | Robustez del diámetro a resolución y compresión |
+| Heurística de daño sin validar | Muestra para anotación humana y acuerdo kappa |
+| Fotos propias sin auditoría de privacidad | Conteo de metadatos GPS y limpieza |
 
-La clase **Estándar** proviene ahora de imágenes propias *Regular* (1 fruta por
-foto), reemplazando al antiguo "Mixed".
+**Requisitos:** `data/external/` (dataset de Kaggle) y `data/raw/` (fotos propias) con
+la estructura `<Calidad> Quality_Fruits/<Fruta>_<Calidad>/*.jpg`.""")
 
-Pasos: (1) carga combinada, (2) **cap por fruta×calidad** (corrige sesgo
-Pomegranate, EDA §2.3), (3) **split agrupado anti-fuga** 70/15/15, (4) tamaño,
-(5) guardado.""")
-
-C("""import sys, pathlib
-ROOT = pathlib.Path.cwd()
-while not (ROOT / "src").exists() and ROOT != ROOT.parent:
-    ROOT = ROOT.parent
-sys.path.insert(0, str(ROOT))
-
+nb.code(BOOT + r'''
+import json
 import numpy as np, pandas as pd
 import matplotlib.pyplot as plt, seaborn as sns
+from scipy.stats import chi2_contingency
 sns.set_theme(style="whitegrid")
 
 from src.config import (QUALITY_CLASSES, SIZE_CLASSES, CAP_PER_FRUIT_QUALITY,
-                        FIGURES_DIR, PROCESSED_DIR)
+                        CAP_PER_FRUIT_QUALITY_SOURCE, FIGURES_DIR, PROCESSED_DIR,
+                        EXTERNAL_DIR, RAW_DIR, ANNOTATIONS_DIR, SEED)
 from src.data import preprocessing as prep
 from src.data.segmentation import segment_fruit
 from src.data.paths import load_image_rgb
-print("Repo:", ROOT)""")
+from src.data import privacy
+SUMMARY = {}
+print("Repo:", ROOT)''')
 
-M("## 1. Carga combinada (Kaggle sin Mixed + dataset propio)")
-C("""raw = prep.load_combined_labels()
-print("\\n[quality × source]")
+nb.md("## 0. Comprobación de los datos de entrada")
+nb.code(r'''for name, d in [("Kaggle (data/external)", EXTERNAL_DIR), ("Propio (data/raw)", RAW_DIR)]:
+    n = sum(1 for _ in d.rglob("*.jpg")) + sum(1 for _ in d.rglob("*.png")) + sum(1 for _ in d.rglob("*.jpeg")) if d.exists() else 0
+    print(f"{name:24s}: {n} imágenes")
+    assert n > 0, f"No hay imágenes en {d}. Descargue/copie los datos (ver data/README.md)."''')
+
+nb.md("## 1. Carga combinada y composición por fuente")
+nb.code(r'''raw = prep.load_combined_labels()
+print("\n[calidad × fuente]")
 print(pd.crosstab(raw['quality'], raw['source']).reindex(QUALITY_CLASSES))
-print("\\n[fruta × calidad]")
-print(pd.crosstab(raw['fruit'], raw['quality']).reindex(columns=QUALITY_CLASSES))""")
+print("\n[fruta × calidad × fuente]")
+print(pd.crosstab([raw['fruit'], raw['quality']], raw['source']))''')
 
-M("""## 2. Balanceo por *cap* (fruta × calidad)
-El EDA (§2.3) detectó que **Pomegranate_Good** inflaba la clase Premium. Capeando
-por *fruta × calidad* evitamos que una sola fruta domine una clase y reducimos el
-desbalanceo. El residual lo absorbe `class_weight='balanced'`.""")
-C("""capped = prep.apply_cap(raw)
-fig, ax = plt.subplots(1, 2, figsize=(12, 4))
-raw['quality'].value_counts().reindex(QUALITY_CLASSES).plot.bar(
-    ax=ax[0], color="#c44", title=f"Antes del cap (n={len(raw)})")
-capped['quality'].value_counts().reindex(QUALITY_CLASSES).plot.bar(
-    ax=ax[1], color="#4a4", title=f"Después del cap={CAP_PER_FRUIT_QUALITY}/fruta×clase (n={len(capped)})")
-for a in ax: a.set_xlabel("Calidad"); a.set_ylabel("Imágenes"); a.tick_params(axis='x', rotation=0)
+nb.md(r"""### 1.1 Auditoría de privacidad de las fotos propias
+Las fotos tomadas con teléfono pueden traer coordenadas GPS en los metadatos EXIF.
+Se cuentan y se genera una copia limpia (solo píxeles) **sin modificar los originales**.""")
+nb.code(r'''own_paths = raw.loc[raw['source'] == 'propio', 'abs_path'].tolist()
+with_gps = [p for p in own_paths if privacy.has_gps(p)]
+print(f"Fotos propias: {len(own_paths)} | con GPS: {len(with_gps)}")
+SUMMARY['privacy'] = {'fotos_propias': len(own_paths), 'con_gps': len(with_gps)}
+if with_gps:
+    clean_dir = RAW_DIR.parent / "raw_clean"
+    n = privacy.sanitize_folder(RAW_DIR, clean_dir)
+    left = sum(1 for p in clean_dir.rglob('*.jpg') if privacy.has_gps(p))
+    print(f"Copia limpia en {clean_dir}: {n} archivos | con GPS tras limpiar: {left}")
+    assert left == 0
+    SUMMARY['privacy']['con_gps_tras_limpiar'] = left
+else:
+    print("No se encontró GPS en las fotos propias.")''')
+
+nb.md(r"""## 2. Balanceo por tope
+Dos topes: (a) por **fruta × calidad × fuente** para que ninguna fuente aporte casi
+toda una clase, y (b) por **fruta × calidad** para que ninguna fruta domine
+(Pomegranate_Good inflaba Premium, EDA §2.3). El residual lo absorbe `class_weight='balanced'`.""")
+nb.code(r'''capped_orig = prep.apply_cap(raw, CAP_PER_FRUIT_QUALITY, None)
+capped = prep.apply_cap(raw, CAP_PER_FRUIT_QUALITY, CAP_PER_FRUIT_QUALITY_SOURCE)
+
+def source_share(d):
+    t = pd.crosstab(d['quality'], d['source'], normalize='index').reindex(QUALITY_CLASSES)
+    return (100 * t).round(1)
+
+print(f"Solo tope por fruta×calidad (n={len(capped_orig)}) — % de cada clase por fuente:")
+print(source_share(capped_orig))
+print(f"\nCon tope por fuente={CAP_PER_FRUIT_QUALITY_SOURCE} (n={len(capped)}) — % de cada clase por fuente:")
+print(source_share(capped))
+
+fig, ax = plt.subplots(1, 2, figsize=(11, 3.8))
+for a, d, t in [(ax[0], capped_orig, "Solo tope fruta×calidad"), (ax[1], capped, "Con tope por fuente")]:
+    pd.crosstab(d['quality'], d['source']).reindex(QUALITY_CLASSES).plot.bar(stacked=True, ax=a, rot=0)
+    a.set_title(t); a.set_xlabel("Calidad"); a.set_ylabel("Imágenes")
 plt.tight_layout(); plt.savefig(FIGURES_DIR / "fase3_balanceo.pdf", bbox_inches="tight"); plt.show()
-print("Composición de Premium por fruta (antes vs después):")
-print(pd.concat([
-    raw[raw.quality=='Premium']['fruit'].value_counts(normalize=True).round(3).rename('antes'),
-    capped[capped.quality=='Premium']['fruit'].value_counts(normalize=True).round(3).rename('después'),
-], axis=1))""")
 
-M("""## 3. Anti-fuga + split agrupado 70/15/15
-El dataset trae **ráfagas de la misma fruta** (Kaggle y propio). Un split aleatorio
-filtraría fotos casi idénticas entre train y test  **fuga de datos**. Lo evitamos:
-agrupamos casi-duplicados con *perceptual hash* (dHash + Hamming ≤ 5)  `group_id`,
-y hacemos el split **por grupo** dentro de cada clase.""")
-C("""from src.data.dedup import assign_groups
+print("\nComposición de Premium por fruta (antes → después):")
+print(pd.concat([raw[raw.quality=='Premium']['fruit'].value_counts(normalize=True).round(3).rename('antes'),
+                 capped[capped.quality=='Premium']['fruit'].value_counts(normalize=True).round(3).rename('después')], axis=1))''')
+
+nb.md(r"""### 2.1 Diagnóstico de la confusión fuente–clase
+Si la fuente predice la clase, un modelo puede aprender el fondo, la cámara o la luz.
+Se mide con χ² y V de Cramér; el valor debe reportarse aunque no pueda eliminarse.""")
+nb.code(r'''ct = pd.crosstab(capped['quality'], capped['source'])
+chi2, pval, dof, _ = chi2_contingency(ct)
+V = float(np.sqrt(chi2 / (ct.values.sum() * (min(ct.shape) - 1))))
+print(ct.reindex(QUALITY_CLASSES))
+print(f"\nχ²({dof}) = {chi2:.1f}, p = {pval:.2e}, V de Cramér = {V:.3f}")
+SUMMARY['source_class'] = {'chi2': float(chi2), 'dof': int(dof), 'p': float(pval), 'cramers_v': V,
+                           'share_pct': source_share(capped).to_dict()}
+if V > 0.3:
+    print("ADVERTENCIA: la fuente está fuertemente asociada a la clase. Interprete con cautela cualquier "
+          "métrica global y use la evaluación por fuente y el experimento leave-one-source-out (Fase 5).")''')
+
+nb.md(r"""## 3. Anti-fuga: casi-duplicados y partición agrupada 70/15/15
+El dataset trae ráfagas de la misma fruta. Se agrupan con *perceptual hash* (dHash,
+Hamming ≤ 5) y la partición se hace **por grupo**, estratificada por clase.""")
+nb.code(r'''from src.data.dedup import assign_groups
 capped = capped.copy()
 capped['group_id'] = assign_groups(capped['abs_path'].tolist())
 print(f"{len(capped)} imágenes -> {capped['group_id'].nunique()} grupos")
+sizes = capped.groupby('group_id').size()
+print(f"Tamaño de grupo: mediana {sizes.median():.0f}, máximo {sizes.max()}, "
+      f"imágenes en grupos con >1 imagen: {100*(capped['group_id'].map(sizes)>1).mean():.1f}%")
+print("\n% de imágenes en ráfagas por fuente:")
+print((100 * capped.assign(burst=capped['group_id'].map(sizes) > 1).groupby('source')['burst'].mean()).round(1))
 
 split_df = prep.grouped_split(capped)
 print(pd.crosstab(split_df['quality'], split_df['split']).reindex(QUALITY_CLASSES)[['train','val','test']])
 span = split_df.groupby('group_id')['split'].nunique()
-print(f"\\nGrupos que cruzan >1 split (debe ser 0): {(span>1).sum()}")""")
+assert (span > 1).sum() == 0
+print("\nGrupos que cruzan más de una partición: 0")''')
 
-M("""## 4. Estimación de tamaño por segmentación (C1)
-Diámetro equivalente normalizado por la diagonal, discretizado en terciles
-aprendidos **solo en train**. Ejecuta el pipeline completo y guarda los manifests.""")
-C("""df = prep.build_manifests()
+nb.md(r"""## 4. Segmentación y tamaño
+### 4.1 Corrección de polaridad de Otsu
+Con fondo claro uniforme, la segmentación original tomaba el fondo como fruta y
+devolvía la imagen completa (`fallback=True`, diámetro normalizado 0,707). Se mide
+la tasa de ese fallo con y sin corrección sobre una muestra.""")
+nb.code(r'''sample = capped.sample(min(400, len(capped)), random_state=SEED)
+rows = []
+for _, r in sample.iterrows():
+    img = load_image_rgb(r['abs_path'])
+    if img is None: continue
+    a = segment_fruit(img, fix_polarity=False); b = segment_fruit(img, fix_polarity=True)
+    rows.append({'source': r['source'], 'fallback_orig': a.fallback, 'fallback_fix': b.fallback,
+                 'd_orig': a.diameter_norm, 'd_fix': b.diameter_norm})
+seg_cmp = pd.DataFrame(rows)
+print((100 * seg_cmp.groupby('source')[['fallback_orig', 'fallback_fix']].mean()).round(1).rename(
+    columns={'fallback_orig': '% fallback (original)', 'fallback_fix': '% fallback (corregido)'}))
+print(f"\nMediana del diámetro normalizado: original {seg_cmp.d_orig.median():.3f} | corregido {seg_cmp.d_fix.median():.3f}")
+SUMMARY['segmentation'] = {'n': len(seg_cmp),
+    'fallback_pct_orig': float(100 * seg_cmp.fallback_orig.mean()),
+    'fallback_pct_fix': float(100 * seg_cmp.fallback_fix.mean())}''')
+
+nb.md("### 4.2 Manifests con tamaño (terciles aprendidos solo en train)")
+nb.code(r'''df = prep.build_manifests()
 thr = df.attrs['size_thresholds']
-print(f"\\nUmbrales de tamaño: Pequeño < {thr[0]:.3f} ≤ Mediano < {thr[1]:.3f} ≤ Grande")
-print("\\n[quality × split]")
-print(pd.crosstab(df['quality'], df['split']).reindex(QUALITY_CLASSES)[['train','val','test']])""")
+print(f"\nUmbrales de tamaño: Pequeño < {thr[0]:.3f} ≤ Mediano < {thr[1]:.3f} ≤ Grande")
+print("\n[calidad × partición]")
+print(pd.crosstab(df['quality'], df['split']).reindex(QUALITY_CLASSES)[['train','val','test']])
+SUMMARY['size_thresholds'] = {'q33': float(thr[0]), 'q66': float(thr[1])}''')
 
-M("### 4.1 Distribución de diámetro y clases de tamaño")
-C("""fig, ax = plt.subplots(1, 2, figsize=(12, 4))
+nb.code(r'''fig, ax = plt.subplots(1, 2, figsize=(12, 4))
 ax[0].hist(df['diameter_norm'].dropna(), bins=40, color="#69c", edgecolor="white")
 ax[0].axvline(thr[0], color="red", ls="--", label=f"q33={thr[0]:.3f}")
 ax[0].axvline(thr[1], color="darkred", ls="--", label=f"q66={thr[1]:.3f}")
 ax[0].set_title("Diámetro normalizado"); ax[0].set_xlabel("diámetro / diagonal"); ax[0].legend()
-pd.crosstab(df['size'], df['split']).reindex(SIZE_CLASSES)[['train','val','test']].plot.bar(ax=ax[1], stacked=True)
-ax[1].set_title("Clase de tamaño por split"); ax[1].set_xlabel("Tamaño"); ax[1].tick_params(axis='x', rotation=0)
-plt.tight_layout(); plt.savefig(FIGURES_DIR / "fase3_tamano.pdf", bbox_inches="tight"); plt.show()""")
+pd.crosstab(df['size'], df['split']).reindex(SIZE_CLASSES)[['train','val','test']].plot.bar(ax=ax[1], stacked=True, rot=0)
+ax[1].set_title("Clase de tamaño por partición"); ax[1].set_xlabel("Tamaño")
+plt.tight_layout(); plt.savefig(FIGURES_DIR / "fase3_tamano.pdf", bbox_inches="tight"); plt.show()''')
 
-M("### 4.2 Ejemplo visual de segmentación")
-C("""import cv2
-samples = df.sample(3, random_state=7)
+nb.md(r"""### 4.3 Robustez de la medida de tamaño
+El tamaño es el diámetro del círculo de igual área normalizado por la diagonal de la
+imagen: mide **cuánto llena la fruta el encuadre**, no su tamaño físico. Se verifica
+cuánto cambia al reducir la resolución a la mitad y al comprimir en JPEG (calidad 30).""")
+nb.code(r'''import cv2
+from src.data.segmentation import assign_size_class
+from src.config import SEGMENT_FIX_POLARITY
+te_s = df[df['split'] == 'test'].sample(min(150, (df['split'] == 'test').sum()), random_state=SEED)
+rel, changed = [], []
+for _, r in te_s.iterrows():
+    img = load_image_rgb(r['abs_path'])
+    if img is None: continue
+    d0 = segment_fruit(img, fix_polarity=SEGMENT_FIX_POLARITY).diameter_norm
+    half = cv2.resize(img, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+    ok, enc = cv2.imencode('.jpg', cv2.cvtColor(img, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 30])
+    jpg = cv2.cvtColor(cv2.imdecode(enc, cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
+    for variant in (half, jpg):
+        d1 = segment_fruit(variant, fix_polarity=SEGMENT_FIX_POLARITY).diameter_norm
+        rel.append(abs(d1 - d0) / d0)
+        changed.append(assign_size_class(d1, thr) != assign_size_class(d0, thr))
+rel = np.array(rel)
+print(f"Cambio relativo del diámetro: mediana {100*np.median(rel):.1f}% | p95 {100*np.percentile(rel,95):.1f}%")
+print(f"Imágenes que cambian de clase de tamaño: {100*np.mean(changed):.1f}%")
+SUMMARY['size_robustness'] = {'median_rel_change_pct': float(100*np.median(rel)),
+                              'p95_rel_change_pct': float(100*np.percentile(rel,95)),
+                              'class_change_pct': float(100*np.mean(changed))}''')
+
+nb.md("### 4.4 Ejemplos de segmentación")
+nb.code(r'''samples = df[df['source'] != 'mixed_seg'].sample(3, random_state=7)
 fig, axes = plt.subplots(3, 2, figsize=(8, 11))
 for i, (_, row) in enumerate(samples.iterrows()):
-    img = load_image_rgb(row['abs_path']); seg = segment_fruit(img)
-    x,y,w,h = seg.bbox; vis = img.copy()
-    cv2.rectangle(vis, (x,y), (x+w,y+h), (255,0,0), max(2, img.shape[1]//150))
-    axes[i,0].imshow(vis); axes[i,0].set_title(f"{row['fruit']} | {row['quality']} | {row['size']} | {row['source']}")
-    axes[i,1].imshow(seg.mask, cmap='gray'); axes[i,1].set_title(f"máscara · diam_norm={seg.diameter_norm:.3f}")
+    img = load_image_rgb(row['abs_path']); seg = segment_fruit(img, fix_polarity=SEGMENT_FIX_POLARITY)
+    x, y, w, h = seg.bbox; vis = img.copy()
+    cv2.rectangle(vis, (x, y), (x + w, y + h), (255, 0, 0), max(2, img.shape[1] // 150))
+    axes[i, 0].imshow(vis); axes[i, 0].set_title(f"{row['fruit']} | {row['quality']} | {row['size']} | {row['source']}", fontsize=9)
+    axes[i, 1].imshow(seg.mask, cmap='gray'); axes[i, 1].set_title(f"máscara · d={seg.diameter_norm:.3f}", fontsize=9)
     for a in axes[i]: a.axis('off')
-plt.tight_layout(); plt.savefig(FIGURES_DIR / "fase3_segmentacion_ejemplos.pdf", bbox_inches="tight"); plt.show()""")
+plt.tight_layout(); plt.savefig(FIGURES_DIR / "fase3_segmentacion_ejemplos.pdf", bbox_inches="tight"); plt.show()''')
 
-M("""## 4.3 Enriquecimiento con la carpeta Mixed (segmentación multi-fruta)
-La carpeta Kaggle **Mixed** tiene varias frutas por foto. La **segmentamos en
-recortes individuales** (cumple el requisito del enunciado) y los re-etiquetamos
-por **daño superficial (heurística NTC-4580)**. Estos recortes se añaden **solo a
-train** (nunca val/test)  enriquecen el entrenamiento sin meter etiquetas
-derivadas de color en la evaluación (evita métricas circulares).""")
-C("""print("Composición de TRAIN por fuente:")
-tr = df[df['split']=='train']
+nb.md(r"""## 5. Recortes de la carpeta Mixed (solo entrenamiento)
+La carpeta Mixed tiene varias frutas por foto. Se segmentan en recortes individuales
+y se reetiquetan con una **heurística de daño por color** que no está validada contra
+ninguna norma ni contra anotación humana. Por eso:
+1. solo entran a **train** (nunca a val/test);
+2. si ayudan o no se decide en la Fase 4 con **validación**, no con el test;
+3. se exporta una muestra para anotación humana y se mide el acuerdo (sección 6).""")
+nb.code(r'''tr = df[df['split'] == 'train']
+print("Composición de TRAIN por fuente:")
 print(pd.crosstab(tr['quality'], tr['source']).reindex(QUALITY_CLASSES))
-# Ejemplos de recortes segmentados de Mixed
-import cv2
-seg = df[df['source']=='mixed_seg']
-if len(seg):
-    s = seg.sample(min(6, len(seg)), random_state=1)
-    fig, axes = plt.subplots(1, len(s), figsize=(3*len(s), 3))
-    if len(s)==1: axes=[axes]
-    for ax,(_,r) in zip(axes, s.iterrows()):
-        ax.imshow(load_image_rgb(r['abs_path'])); ax.axis('off')
-        ax.set_title(f"{r['fruit']}\\n{r['quality']}", fontsize=9)
-    plt.suptitle("Recortes individuales segmentados de Mixed (enriquecimiento train)")
-    plt.tight_layout(); plt.savefig(FIGURES_DIR/"fase3_mixed_segmentado.pdf", bbox_inches="tight"); plt.show()""")
+seg_rows = df[df['source'] == 'mixed_seg']
+if len(seg_rows):
+    s = seg_rows.sample(min(6, len(seg_rows)), random_state=1)
+    fig, axes = plt.subplots(1, len(s), figsize=(3 * len(s), 3))
+    axes = np.atleast_1d(axes)
+    for ax, (_, r) in zip(axes, s.iterrows()):
+        ax.imshow(load_image_rgb(r['abs_path'])); ax.axis('off'); ax.set_title(f"{r['fruit']}\n{r['quality']}", fontsize=9)
+    plt.tight_layout(); plt.savefig(FIGURES_DIR / "fase3_mixed_segmentado.pdf", bbox_inches="tight"); plt.show()
+SUMMARY['mixed_crops'] = tr[tr['source'] == 'mixed_seg']['quality'].value_counts().to_dict()''')
 
-M("""## 5. Auditoría de label-noise (NTC-4580, umbral de daño por especie)
-Aplicamos la heurística de daño a una muestra de **cada clase** para cuantificar:
-- En **Premium/Descarte** (etiqueta de carpeta): qué fracción "re-etiquetaría" el
-  daño  estimación de *label noise* y verificación del **piso de clase** (un
-  Descarte no debería volverse Premium).
-- En **Mixed**: cómo se reparte el daño en Premium/Estándar/Descarte.
-Usa el umbral de daño **por especie** (FIX-PER-FRUIT: Banana 35, Pomegranate 40).""")
-C("""from src.data.preprocessing import load_combined_labels
-from src.data.segmentation import (segment_instances, compute_damage_pct,
-                                    assign_quality_by_damage, FRUIT_DARK_V_THRESHOLD)
-from src.config import EXTERNAL_DIR, MIXED_DIRNAME
-print("Umbral 'oscuro' por especie:", FRUIT_DARK_V_THRESHOLD, "| resto=55")
-
-cat = load_combined_labels()
-def audit(sample_df, allow_multiple):
-    recs=[]
-    for _,r in sample_df.iterrows():
-        im=load_image_rgb(r['abs_path']) if 'abs_path' in r else load_image_rgb(r['path'])
+nb.md(r"""## 6. Validez de la heurística de daño
+Se aplica a imágenes cuya etiqueta viene de la carpeta (Good → Premium, Bad → Descarte).
+Si la heurística fuera fiable, debería coincidir con la carpeta; su desacuerdo estima
+cuánto ruido mete en las etiquetas de Mixed.""")
+nb.code(r'''from src.data.segmentation import segment_instances, assign_quality_by_damage
+def audit(sample_df):
+    recs = []
+    for _, r in sample_df.iterrows():
+        im = load_image_rgb(r['abs_path'])
         if im is None: continue
-        ins=segment_instances(im, allow_multiple=allow_multiple, fruit_name=r['fruit'])
-        if not ins: continue
-        for i in ins:
-            recs.append({'fruit':r['fruit'],'origin':r['quality'],
-                         'damage':i['damage_pct'],
-                         'pred':assign_quality_by_damage(i['damage_pct'])})
+        for inst in segment_instances(im, allow_multiple=False, fruit_name=r['fruit']) or []:
+            recs.append({'origen': r['quality'], 'pred': assign_quality_by_damage(inst['damage_pct'])})
     return pd.DataFrame(recs)
 
-audit_rows=[]
-for q in ['Premium','Descarte']:
-    s=cat[cat['quality']==q].sample(min(300,len(cat[cat['quality']==q])),random_state=1)
-    a=audit(s, allow_multiple=False); a['origin']=q; audit_rows.append(a)
-# Mixed desde carpeta
-import pandas as pd
-mix=[{'fruit':p.parent.name.split('_')[0],'quality':'Mixed','path':str(p)}
-     for p in (EXTERNAL_DIR/MIXED_DIRNAME).rglob('*') if p.suffix.lower() in {'.jpg','.jpeg','.png'}]
-mixdf=pd.DataFrame(mix).sample(min(300,len(mix)),random_state=1)
-am=audit(mixdf, allow_multiple=True); am['origin']='Mixed'; audit_rows.append(am)
-A=pd.concat(audit_rows, ignore_index=True)
+cat = prep.load_combined_labels()
+A = pd.concat([audit(cat[cat.quality == q].sample(min(300, (cat.quality == q).sum()), random_state=1))
+               for q in ['Premium', 'Estándar', 'Descarte']], ignore_index=True)
+conf = pd.crosstab(A['origen'], A['pred'], normalize='index').reindex(index=QUALITY_CLASSES, columns=QUALITY_CLASSES).fillna(0).mul(100).round(1)
+print("Etiqueta de carpeta (filas) vs etiqueta por heurística (columnas), %:")
+print(conf)
+agree = float(np.mean(A['origen'] == A['pred']))
+print(f"\nAcuerdo global heurística–carpeta: {100*agree:.1f}% (n={len(A)})")
+SUMMARY['damage_heuristic'] = {'n': len(A), 'agreement_pct': 100 * agree, 'matrix_pct': conf.to_dict()}''')
 
-print("\\n── Auditoría por clase de origen  etiqueta según daño ──")
-for q in ['Premium','Descarte','Mixed']:
-    sub=A[A['origin']==q]
-    if not len(sub): continue
-    dist=sub['pred'].value_counts(normalize=True).mul(100).round(1).to_dict()
-    print(f"  {q:9s} (n={len(sub)}): {dist}")
-    if q=='Premium':
-        print(f"      label noise estimado (no-Premium): {100*(sub['pred']!='Premium').mean():.1f}%")
-    if q=='Descarte':
-        viol=100*(sub['pred']=='Premium').mean()
-        print(f"      piso de clase: {viol:.1f}% ascendió a Premium ({'OK' if viol<2 else 'revisar'})")
-fig,ax=plt.subplots(1,3,figsize=(15,4))
-for a_,q in zip(ax,['Premium','Descarte','Mixed']):
-    sub=A[A['origin']==q]['pred'].value_counts().reindex(QUALITY_CLASSES).fillna(0)
-    sub.plot.bar(ax=a_, color=['#2ecc71','#f39c12','#e74c3c']); a_.set_title(f"Origen: {q}"); a_.tick_params(axis='x',rotation=0)
-plt.suptitle("Auditoría de label-noise por clase (heurística de daño)")
-plt.tight_layout(); plt.savefig(FIGURES_DIR/"fase3_label_noise_audit.pdf", bbox_inches="tight"); plt.show()""")
+nb.md(r"""### 6.1 Muestra para anotación humana
+Se exporta una muestra estratificada a `data/annotations/validacion_humana.csv`. Dos
+personas del equipo etiquetan **sin ver la etiqueta de carpeta ni la de la heurística**
+(columnas `humano_1`, `humano_2`); la celda siguiente calcula el acuerdo (kappa de
+Cohen) entre ambas y con la carpeta. Mientras las columnas estén vacías, el
+resultado queda como *pendiente*.""")
+nb.code(r'''from sklearn.metrics import cohen_kappa_score
+path_h = ANNOTATIONS_DIR / "validacion_humana.csv"
+if not path_h.exists():
+    smp = pd.concat([g.sample(min(len(g), 20), random_state=SEED)
+                     for _, g in cat.groupby(['quality', 'source'])])
+    out = smp[['path', 'quality', 'source']].rename(columns={'quality': 'carpeta'}).sample(frac=1, random_state=SEED)
+    out['humano_1'] = ''; out['humano_2'] = ''
+    out.to_csv(path_h, index=False)
+    print(f"Plantilla creada: {path_h} ({len(out)} imágenes). Etiquete humano_1 y humano_2 con "
+          f"{QUALITY_CLASSES} y vuelva a ejecutar esta celda.")
+h = pd.read_csv(path_h).fillna('')
+done = h[(h.humano_1.isin(QUALITY_CLASSES)) & (h.humano_2.isin(QUALITY_CLASSES))]
+if len(done) >= 30:
+    k12 = cohen_kappa_score(done.humano_1, done.humano_2)
+    kfold = cohen_kappa_score(done.humano_1, done.carpeta)
+    print(f"n={len(done)} | kappa entre anotadores = {k12:.3f} | kappa anotador 1 vs carpeta = {kfold:.3f}")
+    SUMMARY['human_validation'] = {'n': len(done), 'kappa_inter': float(k12), 'kappa_vs_folder': float(kfold)}
+else:
+    print(f"PENDIENTE: {len(done)} imágenes etiquetadas por ambos (mínimo 30).")
+    SUMMARY['human_validation'] = {'n': int(len(done)), 'estado': 'pendiente'}''')
 
-M("""## 6. Validaciones de integridad
-Aserciones automáticas que garantizan un dataset sano antes de modelar.""")
-C("""tr=df[df['split']=='train']; va=df[df['split']=='val']; te=df[df['split']=='test']
-
-# 6.1 Anti-fuga: ningún grupo de casi-duplicados cruza particiones
-span=df.groupby('group_id')['split'].nunique()
-assert (span>1).sum()==0, "FUGA: hay grupos en más de un split"
-print(" Anti-fuga: 0 grupos cruzan train/val/test")
-
-# 6.2 Enriquecimiento Mixed solo en train (no en val/test)
-assert (va['source']=='mixed_seg').sum()==0 and (te['source']=='mixed_seg').sum()==0, \\
-    "Hay recortes mixed_seg en val/test"
-print(" mixed_seg solo en train (val/test con etiquetas limpias)")
-
-# 6.3 Sin NaN en columnas clave
+nb.md("## 7. Validaciones de integridad")
+nb.code(r'''tr = df[df['split']=='train']; va = df[df['split']=='val']; te = df[df['split']=='test']
+span = df.groupby('group_id')['split'].nunique()
+assert (span > 1).sum() == 0, "FUGA: hay grupos en más de una partición"
+assert (va['source']=='mixed_seg').sum()==0 and (te['source']=='mixed_seg').sum()==0
 for col in ['quality','quality_idx','fruit','source','size','split']:
-    assert df[col].notna().all(), f"NaN en columna {col}"
-print(" Sin valores nulos en columnas clave")
+    assert df[col].notna().all(), f"NaN en {col}"
+for nm, d_ in [('train',tr),('val',va),('test',te)]:
+    assert set(d_['quality'].unique()) >= set(QUALITY_CLASSES), f"Falta una clase en {nm}"
+miss = sum(1 for p in df['abs_path'].sample(min(200,len(df)), random_state=0) if not pathlib.Path(p).exists())
+assert miss == 0
+print("Integridad verificada: sin fuga por grupos, mixed_seg solo en train, sin nulos, tres clases por partición.")
+print("\nFuente por partición:")
+for nm, d_ in [('train',tr),('val',va),('test',te)]:
+    print(f"  {nm:5s}: {d_['source'].value_counts().to_dict()}")
+print("\nCalidad × fuente en TEST (celdas pequeñas limitan las conclusiones por fuente):")
+print(pd.crosstab(te['quality'], te['source']).reindex(QUALITY_CLASSES))
+SUMMARY['splits'] = {k: int(v) for k, v in df['split'].value_counts().items()}
+SUMMARY['groups'] = int(df['group_id'].nunique())
+(FIGURES_DIR / "prep_summary.json").write_text(json.dumps(SUMMARY, indent=1, ensure_ascii=False, default=str))
+print("\nResumen guardado en reports/figures/prep_summary.json")''')
 
-# 6.4 Todas las clases presentes en cada split
-for nm,d_ in [('train',tr),('val',va),('test',te)]:
-    assert set(d_['quality'].unique())>=set(QUALITY_CLASSES), f"Falta una clase en {nm}"
-print(" Las 3 clases presentes en train/val/test")
-
-# 6.5 Las imágenes existen en disco (muestra)
-miss=sum(1 for p in df['abs_path'].sample(min(200,len(df)),random_state=0) if not __import__('pathlib').Path(p).exists())
-assert miss==0, f"{miss} imágenes no existen en disco"
-print(" Muestra de rutas verificada en disco")
-
-print("\\nFuentes por split:")
-for nm,d_ in [('train',tr),('val',va),('test',te)]:
-    print(f"  {nm:5s} -> {d_['source'].value_counts().to_dict()}")
-print("\\nProporción del split:", {k:round(v,3) for k,v in (df['split'].value_counts(normalize=True)).items()})""")
-
-M("""## 7. Resumen de la Fase 3
-
-**Entregables**
-
-| Artefacto | Ubicación |
-|---|---|
-| Manifests train/val/test | `data/processed/manifest_*.csv` (col. `source`, `group_id`, `size`) |
-| labels.csv limpio (un esquema) | `data/annotations/labels.csv` |
-| Recortes Mixed segmentados | `data/processed/mixed_crops/<calidad>/<fruta>/` |
-| Umbrales de tamaño | `data/processed/size_thresholds.json` |
-| Figuras | `reports/figures/fase3_*.pdf` |
-
-**Decisiones de diseño**
+nb.md(r"""## 8. Resumen y decisiones
 
 | Componente | Decisión |
 |---|---|
-| Fuentes | Kaggle (`data/external`) + propio (`data/raw`), escaneo de carpetas |
-| Clase Estándar | Carpetas **Regular reales** de ambas fuentes (no Mixed) |
-| Balanceo | Cap por **fruta×calidad** + `class_weight='balanced'` |
-| Split | **Agrupado anti-fuga** (perceptual hash dHash) 70/15/15 estratificado |
-| Mixed | **Segmentación multi-fruta + watershed** + re-etiquetado por daño  solo train |
-| Daño | NTC-4580 con **umbral oscuro por especie** (FIX-PER-FRUIT) |
-| Tamaño | Diámetro equivalente normalizado, terciles aprendidos en train |
+| Fuentes | Kaggle (`data/external`) y propia (`data/raw`), por carpetas |
+| Clase Estándar | Carpetas Regular de ambas fuentes; Mixed no es una clase |
+| Balanceo | Tope por fruta×calidad×fuente y por fruta×calidad, más `class_weight='balanced'` |
+| Partición | Agrupada por casi-duplicados (dHash), 70/15/15, estratificada |
+| Segmentación | Otsu con corrección de polaridad; tasa de *fallback* reportada |
+| Tamaño | Diámetro equivalente normalizado, terciles aprendidos en train; robustez medida |
+| Mixed | Segmentado, solo train; su utilidad se decide por validación (Fase 4) |
+| Privacidad | GPS auditado y copia limpia de las fotos propias |
 
-**Limitaciones (para Fase 5)**
-- La segmentación de Mixed separa frutas aisladas y muchas que se tocan (watershed),
-  pero pilas muy abigarradas pueden agruparse (requeriría segmentación por instancias DL).
-- Los umbrales de daño son heurísticos; los errores residuales se verán en la matriz
-  de confusión de Fase 5.
+**Limitaciones que persisten:** la confusión fuente–clase solo se mitiga, no se elimina;
+la heurística de daño necesita la anotación humana de la sección 6.1; el tamaño es
+relativo al encuadre.
 
- **Siguiente:** Fase 4 — Modelado.""")
+**Siguiente:** Fase 4 — Modelado.""")
 
-nb = new_notebook(cells=cells)
-nb.metadata.kernelspec = {"display_name":"Python (fruit-quality)","language":"python","name":"fruit-quality"}
-OUT.parent.mkdir(parents=True, exist_ok=True)
-ExecutePreprocessor(timeout=900, kernel_name="fruit-quality").preprocess(nb, {"metadata": {"path": str(OUT.parent)}})
-nbf.write(nb, str(OUT))
-print("OK ->", OUT)
+nb.write(OUT)
