@@ -91,3 +91,13 @@ def temperature_scale(logits_or_logproba, y_true, grid=None) -> float:
         if nll < best:
             best, best_t = nll, float(t)
     return best_t
+
+
+def calibrated(proba, temperature: float) -> np.ndarray:
+    """softmax(log p / T) y proyección ordinal: la forma en que decide la aplicación."""
+    from src.models.ordinal import unimodal_projection
+
+    z = np.log(np.clip(np.asarray(proba, dtype=float), 1e-9, 1.0)) / temperature
+    z -= z.max(1, keepdims=True)
+    q = np.exp(z)
+    return unimodal_projection(q / q.sum(1, keepdims=True))
