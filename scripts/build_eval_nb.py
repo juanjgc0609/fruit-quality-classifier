@@ -79,8 +79,7 @@ te = load_manifest('test').set_index('path').loc[common].reset_index()
 P = {'Random Forest': ml['rf_test'][a], 'XGBoost': ml['xgb_test'][a], 'CNN': cn['cnn_test'][b]}
 P_extra = {'XGBoost (pesos por fuente)': ml['xgb_srcw_test'][a]}
 T_cal = {'Random Forest': float(ml['rf_T']), 'XGBoost': float(ml['xgb_T']), 'CNN': float(cn['cnn_T'])}
-def temperature(p, T):
-    z = np.log(np.clip(p, 1e-9, 1)) / T; z -= z.max(1, keepdims=True); q = np.exp(z); return q / q.sum(1, keepdims=True)
+temperature = cal.calibrated     # temperatura y proyección ordinal, como en la aplicación
 P_extra['Ensamble (promedio)'] = np.mean([temperature(v, T_cal[k]) for k, v in P.items()], axis=0)
 pred = {k: v.argmax(1) for k, v in {**P, **P_extra}.items()}
 groups = te['group_id'].values
@@ -185,12 +184,44 @@ for name, (pv_, yv_) in val_proba.items():
 rules = pd.DataFrame(rows); print(rules.round(3).to_string(index=False))
 R['decision_rules'] = rules.to_dict('records')''')
 
+nb.md(r"""### 4.3 Coherencia ordinal
+Para una fruta Premium la segunda opción debe ser Estándar, no Descarte. Se cuenta cuántas
+predicciones de cada modelo violan ese orden antes de la proyección, y se comprueba que
+después no queda ninguna. La red usa un modelo de umbrales acumulados que lo garantiza por
+construcción (separación entre umbrales de al menos $2\ln 2$; demostración en
+`src/models/ordinal.py`). El kappa cuadrático y el error absoluto medio penalizan más los
+errores de dos niveles.""")
+nb.code(r'''from src.models.ordinal import is_unimodal
+rows = []
+for name in P:
+    after = temperature(P[name], T_cal[name])
+    rows.append({'modelo': name, 'incoherentes antes %': 100 * float(np.mean(~is_unimodal(P[name]))),
+                 'incoherentes después %': 100 * float(np.mean(~is_unimodal(after))),
+                 'decisiones que cambian': int(np.sum(after.argmax(1) != P[name].argmax(1))),
+                 'errores de dos niveles': int(np.sum(np.abs(after.argmax(1) - y) == 2)),
+                 'kappa cuadrático': float(cohen_kappa_score(y, after.argmax(1), weights='quadratic')),
+                 'MAE ordinal': M.ordinal_mae(y, after.argmax(1))})
+order_tab = pd.DataFrame(rows).set_index('modelo'); print(order_tab.round(3).to_string())
+R['ordinal'] = order_tab.reset_index().to_dict('records')''')
+
+nb.md(r"""### 4.4 ¿Depende la decisión de los costos supuestos?
+La matriz de costos es un supuesto. Se varía el costo de aceptar un Descarte como Premium
+y se observa cuánto cambia la decisión; si cambia poco, el supuesto importa poco.""")
+nb.code(r'''rows = []
+pb_ = temperature(P[BEST], T_cal[BEST])
+for c in (2, 5, 10, 20, 50):
+    W = np.array(COST_MATRIX, float); W[2] = [c, c / 2, 0]
+    d_ = M.min_cost_decision(pb_, W); cm_ = M.confusion(y, d_)
+    rows.append({'costo Descarte→Premium': c, 'F1-macro': f1m(y, d_), 'Descarte→Premium': int(cm_[2, 0]),
+                 'Descarte aceptado': int(cm_[2, :2].sum()), 'sanas retiradas': int(cm_[:2, 2].sum()),
+                 'decisiones distintas del argmax %': 100 * float(np.mean(d_ != pb_.argmax(1)))})
+sens = pd.DataFrame(rows); print(sens.round(3).to_string(index=False)); R['cost_sensitivity'] = sens.to_dict('records')''')
+
 nb.md(r"""## 5. Calibración y abstención
 Se evalúa en **test** con la temperatura y el umbral ajustados en **validación**. El
 sistema se abstiene ("No seguro") cuando la confianza calibrada es menor que el umbral.""")
 nb.code(r'''cfg = json.load(open(MODELS_DIR / "inference_config.json"))
-def temp(p, T):
-    z = np.log(np.clip(p, 1e-9, 1)) / T; z -= z.max(1, keepdims=True); q = np.exp(z); return q / q.sum(1, keepdims=True)
+temp = cal.calibrated
 Pc = {k: temp(v, T_cal[k]) for k, v in P.items()}
 rows = [{'modelo': k, 'ECE sin calibrar': cal.ece(y, P[k]), 'ECE calibrada': cal.ece(y, Pc[k]),
          'Brier sin calibrar': cal.brier(y, P[k]), 'Brier calibrada': cal.brier(y, Pc[k]), 'T': T_cal[k]} for k in P]
@@ -219,14 +250,15 @@ R['abstention'] = {'threshold': float(thr), 'coverage': cov, 'accuracy_accepted'
 
 nb.md(r"""### 5.1 Abstención tal como la aplica la aplicación
 La aplicación no se abstiene solo por confianza: también cuando no hay fruta, cuando no
-reconoce la fruta o cuando los dos modelos discrepan. Se mide esa regla completa en test.""")
+reconoce la fruta, cuando faltan ejemplos de esa variedad o cuando los dos modelos
+discrepan. Parte de la foto original, sin recortar, como la recibiría la aplicación. Se mide esa regla completa en test.""")
 nb.code(r'''from src.app.inference import analyze, load_bundle, ML_NAME, CNN_NAME, UNSURE
 from src.data.paths import load_image_rgb
 app_b = load_bundle()
 app_name = CNN_NAME if BEST == 'CNN' and app_b.cnn is not None else ML_NAME
 T_app, thr_app = app_b.calib[app_name]
 idx = np.arange(len(te)) if not SMOKE else np.arange(min(len(te), 60))
-out = [analyze(load_image_rgb(te['path'].iloc[i]), app_name, app_b.ml, app_b.cnn, app_b.thresholds,
+out = [analyze(load_image_rgb(te['original'].iloc[i]), app_name, app_b.ml, app_b.cnn, app_b.thresholds,
                min_confidence=thr_app, temperature=T_app, compare=app_b.cnn is not None, **app_b.options()) for i in idx]
 acc_mask = np.array([a.quality != UNSURE for a in out])
 dec = np.array([QUALITY_CLASSES.index(a.top_class) for a in out]); yt = y[idx]
@@ -234,9 +266,65 @@ app_rule = {'model': app_name, 'n': int(len(idx)), 'coverage': float(acc_mask.me
             'accuracy_accepted': float(np.mean(dec[acc_mask] == yt[acc_mask])) if acc_mask.any() else float('nan'),
             'desc_as_premium': int(np.sum(acc_mask & (yt == 2) & (dec == 0))),
             'por_no_fruta': int(sum(a.no_fruit for a in out)), 'por_fruta_no_reconocida': int(sum(a.fruit_unknown for a in out)),
+            'por_variedad_incompleta': int(sum(bool(a.missing) for a in out)),
             'por_desacuerdo': int(sum(a.disagreement for a in out))}
 for k, v in app_rule.items(): print(f"{k:24s}: {v}")
 R['abstention_app'] = app_rule''')
+
+nb.md(r"""### 5.2 ¿Para qué sirve si una persona tiene que verificar?
+Sirve si la persona solo revisa una parte. Se busca en **validación** el umbral de
+confianza más bajo cuyo error, con 95 % de confianza, no pasa de $\alpha$: se recorren los
+umbrales del más estricto al más permisivo y se para en el primero que incumple la cota
+exacta de Clopper-Pearson. Cada grupo de tomas de una fruta cuenta una sola vez. Lo que
+supera el umbral se decide sin revisión y lo demás va a la persona.
+
+El umbral se fija en validación y se comprueba en test y en las fotos propias externas. La
+garantía solo vale para fotos tomadas como las de validación: si en la prueba externa el
+error supera $\alpha$, hay que recalibrar en el lugar de uso antes de automatizar.
+
+Con cero errores hacen falta 59 frutas para certificar 5 % y 299 para certificar 1 %.""")
+nb.code(r'''from src.models import selective as SEL
+va_groups = load_manifest('val').set_index('path')['group_id']
+val_paths = {'Random Forest': ml['val_path'], 'XGBoost': ml['val_path'], 'CNN': cn['val_path']}[BEST] if 'val_path' in ml.files else cn['val_path']
+pv_c = temp(pval, T_cal[BEST])
+gv = va_groups.reindex(val_paths).values if len(val_paths) == len(pv_c) else None
+sets = {'test': (Pc[BEST], y)}
+ye_ = ml['y_external']
+if len(ye_):
+    key = {'Random Forest': 'rf_external', 'XGBoost': 'xgb_external'}.get(BEST)
+    if key: sets['externa'] = (temp(ml[key], T_cal[BEST]), ye_)
+    else: sets['externa'] = (temp(cn['cnn_external'], T_cal[BEST]), cn['y_external'])
+EVENTS = {'cualquier error': lambda p, t: p.argmax(1) != t,
+          'Descarte aceptado': lambda p, t: (t == 2) & (p.argmax(1) != 2)}
+rows = []
+for event, wrong in EVENTS.items():
+    for alpha in (0.10, 0.05, 0.02, 0.01):
+        t_ = SEL.certified_threshold(pv_c.max(1), wrong(pv_c, yv), alpha=alpha, groups=gv)
+        for split, (p_, t_true) in sets.items():
+            rows.append({'garantía sobre': event, 'α': alpha, 'umbral': t_, 'conjunto': split,
+                         **SEL.workload(p_.max(1), wrong(p_, t_true), t_)})
+auto = pd.DataFrame(rows); print(auto.round(3).to_string(index=False))
+print("umbral vacío: la validación no alcanza para garantizar ese nivel; todo iría a revisión.")
+R['automation'] = auto.to_dict('records')''')
+
+nb.md(r"""### 5.3 ¿El modelo coincide con una persona tanto como dos personas entre sí?
+Dos personas etiquetan las mismas fotos sin ver la carpeta (`streamlit run
+src/app/label.py`). Si el kappa cuadrático modelo-persona alcanza el kappa persona-persona,
+el modelo se comporta como un evaluador más. Si no, la diferencia dice cuánto falta.""")
+nb.code(r'''from itertools import combinations
+raters = {p.stem[10:]: pd.read_csv(p).set_index('path')['calidad'].map(QUALITY_CLASSES.index)
+          for p in sorted(ANNOTATIONS_DIR.glob('etiquetas_*.csv'))}
+judge = {'modelo': pd.Series(Pc[BEST].argmax(1), index=te['path']), 'carpeta': pd.Series(y, index=te['path']), **raters}
+rows = []
+for a_, b_ in combinations(judge, 2):
+    m_ = pd.concat([judge[a_], judge[b_]], axis=1, join='inner').dropna()
+    if raters and {a_, b_} != {'modelo', 'carpeta'} and len(m_) >= 30:
+        rows.append({'par': f"{a_} – {b_}", 'n': len(m_), 'acuerdo': float(np.mean(m_.iloc[:, 0] == m_.iloc[:, 1])),
+                     'kappa cuadrático': float(cohen_kappa_score(m_.iloc[:, 0], m_.iloc[:, 1], weights='quadratic'))})
+if rows:
+    human = pd.DataFrame(rows); print(human.round(3).to_string(index=False)); R['human'] = human.to_dict('records')
+else:
+    print("PENDIENTE: faltan las etiquetas de dos personas sobre el conjunto de prueba."); R['human'] = None''')
 
 nb.md(r"""## 6. Sobreajuste
 Se compara entrenamiento, validación y test. El F1 de entrenamiento se obtiene con los
@@ -291,8 +379,8 @@ by_fam = pd.DataFrame(rows); print("\n", by_fam.round(3).to_string(index=False))
 R['by_family'] = by_fam.to_dict('records')''')
 
 nb.md(r"""### 7.2 Experimento *leave-one-source-out*
-Se entrena con **una** fuente y se evalúa en la otra (val+test de la fuente que no se
-vio). Si el desempeño cae, el modelo aprendió rasgos de la fuente y no solo la calidad.""")
+Dos pruebas sobre val y test: entrenar con **una** sola fuente, y entrenar con **todas
+menos una** y evaluar en la que quedó fuera. Si el desempeño cae, el modelo aprendió rasgos de la fuente y no solo la calidad.""")
 nb.code(r'''mtr = load_manifest('train'); mva = load_manifest('val'); mte = load_manifest('test')
 Xte_f, yte_f, kte = build_feature_matrix(mte, 'test', return_keep=True, kind=KIND, view=VIEW)
 Xtr_f, ytr_f, ktr = build_feature_matrix(mtr, 'train', return_keep=True, kind=KIND, view=VIEW)
@@ -301,23 +389,27 @@ mtr, mva, mte = mtr[ktr].reset_index(drop=True), mva[kva].reset_index(drop=True)
 proto = joblib.load(MODELS_DIR / "xgboost.pkl")
 par = {k: v for k, v in proto.get_params().items() if v is not None}
 
-def fit_source(src):
-    m = (mtr['source'] == src).values
-    w = compute_sample_weight('balanced', ytr_f[m])
-    return clone(proto).set_params(**par).fit(Xtr_f[m], ytr_f[m], sample_weight=w)
+def fit_on(m):
+    """XGBoost con los hiperparámetros ya fijados; admite que falte alguna clase."""
+    classes, code = np.unique(ytr_f[m], return_inverse=True)
+    w = compute_sample_weight('balanced', code)
+    mdl = xgb.XGBClassifier(**{k: v for k, v in par.items() if k not in ('objective', 'num_class')}).fit(Xtr_f[m], code, sample_weight=w)
+    return lambda X: classes[mdl.predict(X).astype(int)]
 
+src_tr_ = mtr['source'].values
+Xev, yev = np.vstack([Xva_f, Xte_f]), np.concatenate([yva_f, yte_f]); src_ev = np.concatenate([mva['source'], mte['source']])
+names_ = [s for s in sorted(set(src_ev)) if (src_ev == s).sum() >= 10]
+plans = [(f"solo {s}", src_tr_ == s) for s in names_] + [(f"todas menos {s}", src_tr_ != s) for s in names_]
 rows = []
-for train_src, test_src in [('kaggle', 'propio'), ('propio', 'kaggle')]:
-    mdl = fit_source(train_src)
-    for tag, X_, y_, m_ in [('misma fuente (test)', Xte_f, yte_f, mte), ('otra fuente (val+test)',
-                            np.vstack([Xva_f, Xte_f]), np.concatenate([yva_f, yte_f]), pd.concat([mva, mte], ignore_index=True))]:
-        tgt = train_src if tag.startswith('misma') else test_src
-        sel = (m_['source'] == tgt).values
-        if sel.sum() == 0: continue
-        p_ = mdl.predict(X_[sel]); present = sorted(set(y_[sel]))
-        rows.append({'entrena': train_src, 'evalúa en': f"{tgt} — {tag}", 'n': int(sel.sum()), 'clases presentes': len(present),
-                     'accuracy': acc(y_[sel], p_), 'F1-macro': f1m(y_[sel], p_),
-                     **{f'recall {QUALITY_CLASSES[c]}': float(np.mean(p_[y_[sel] == c] == c)) for c in range(K) if (y_[sel] == c).any()}})
+for label, m in plans:
+    if len(np.unique(ytr_f[m])) < 2: continue
+    predict_ = fit_on(m)
+    for tgt in names_:
+        if label.startswith('todas') and not label.endswith(' ' + tgt): continue
+        sel = src_ev == tgt; p_ = predict_(Xev[sel]); yy_ = yev[sel]
+        rows.append({'entrena': label, 'evalúa en': tgt, 'n': int(sel.sum()), 'clases': len(set(yy_)),
+                     'accuracy': acc(yy_, p_), 'F1-macro': f1m(yy_, p_),
+                     **{f'recall {QUALITY_CLASSES[c]}': float(np.mean(p_[yy_ == c] == c)) for c in range(K) if (yy_ == c).any()}})
 loso = pd.DataFrame(rows); print(loso.round(3).to_string(index=False))
 R['loso'] = loso.to_dict('records')''')
 
@@ -406,13 +498,13 @@ fruta, la red está usando el contexto (atajo).""")
 nb.code(r'''try:
     import tensorflow as tf
     from src.models.gradcam import gradcam
-    from src.config import CNN_IMG_SIZE
-    cnn = tf.keras.models.load_model(MODELS_DIR / "cnn_quality.keras")
+    from src.app.inference import cnn_input
+    cnn = load_bundle().cnn or tf.keras.models.load_model(MODELS_DIR / "cnn_quality.keras")
     wr = np.where(pred['CNN'] != y)[0][:4]
     fig, axes = plt.subplots(2, max(len(wr), 1), figsize=(3.2 * max(len(wr), 1), 6.4), squeeze=False)
     for j, i in enumerate(wr):
-        im = cv2.resize(apply_view(load_image_rgb(te.loc[i, 'abs_path']), CNN_VIEW), CNN_IMG_SIZE).astype('float32') / 255.0
-        cam, k = gradcam(cnn, im)
+        im = cnn_input(load_image_rgb(te.loc[i, 'abs_path']), cnn, CNN_VIEW)
+        cam, k = gradcam(cnn, im); im = im / 255.0
         axes[0, j].imshow(im); axes[0, j].axis('off'); axes[0, j].set_title(f"real {QUALITY_CLASSES[y[i]]}\npred {QUALITY_CLASSES[k]}", fontsize=9)
         axes[1, j].imshow(im); axes[1, j].imshow(cam, cmap='jet', alpha=.45); axes[1, j].axis('off')
     plt.tight_layout(); plt.savefig(FIGURES_DIR / "fase5_gradcam.pdf", bbox_inches="tight"); plt.show()
@@ -532,7 +624,7 @@ nb.code(r'''from src.app.inference import analyze, ML_NAME, CNN_NAME
 from src.models.profiling import latency_ms
 thr_sz = load_size_thresholds()
 ml_best = joblib.load(MODELS_DIR / "best_quality_ml.pkl")
-imgs = [load_image_rgb(p) for p in te['abs_path'].head(40 if SMOKE else 100)]; imgs = [i for i in imgs if i is not None]
+imgs = [load_image_rgb(p) for p in te['original'].head(40 if SMOKE else 100)]; imgs = [i for i in imgs if i is not None]
 lat = {'ML': latency_ms(lambda im: analyze(im, ML_NAME, ml_best, None, thr_sz, **bundle.options()), [(i,) for i in imgs])}
 try:
     lat['CNN'] = latency_ms(lambda im: analyze(im, CNN_NAME, ml_best, cnn, thr_sz, **bundle.options()), [(i,) for i in imgs])
@@ -581,7 +673,7 @@ ax[0].bar(range(len(names)), vals, color=['#888', '#4c72b0', '#dd8452', '#55a868
 ax[0].set_xticklabels(['Base', 'RF', 'XGB', 'CNN']); ax[0].set_ylim(0, 1); ax[0].set_ylabel('F1-macro (test)')
 for i, v in enumerate(vals): ax[0].text(i, v + 0.01, f"{v:.3f}", ha='center', fontsize=8)
 w = 0.38
-for j, (src, col) in enumerate([('kaggle', '#4c72b0'), ('propio', '#dd8452')]):
+for j, (src, col) in enumerate([(s_, c_) for s_, c_ in (('kaggle', '#4c72b0'), ('propio', '#dd8452')) if s_ in by_src.index]):
     r = by_src.loc[src]; ax[1].bar(np.arange(3) + (j - .5) * w, [r['F1 Random Forest'], r['F1 XGBoost'], r['F1 CNN']], w, label=src, color=col)
 ax[1].set_xticks(range(3)); ax[1].set_xticklabels(['RF', 'XGB', 'CNN']); ax[1].set_ylim(0, 1); ax[1].set_ylabel('F1-macro por fuente'); ax[1].legend()
 plt.tight_layout(); plt.savefig(FIGURES_DIR / "fig_modelos.pdf", bbox_inches="tight"); plt.show()

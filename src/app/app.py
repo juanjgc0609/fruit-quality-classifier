@@ -5,7 +5,7 @@ App web (Streamlit) que clasifica la **calidad** de una fruta y estima su
 **tamaño** a partir de una imagen subida o capturada con la cámara.
 
 Conecta los modelos entrenados en la Fase 4:
-  - Calidad: XGBoost (HOG+color) ó CNN desde cero  (elegible en la barra lateral)
+  - Calidad: XGBoost (HOG+color) ó red neuronal convolucional  (elegible en la barra lateral)
   - Tamaño:  segmentación (diámetro normalizado) + umbrales aprendidos en train
 
 Uso:
@@ -87,7 +87,7 @@ def show_many(image_rgb, model_name, bundle, min_conf, temperature, fruit_choice
     for inst, _ in results:
         vis = draw_bbox(vis, inst["bbox"])
     st.image(vis, caption=f"{len(results)} frutas detectadas", use_container_width=True)
-    st.table([{"n.º": i + 1, "fruta": r.fruit or "no reconocida", "calidad": r.quality,
+    st.table([{"n.º": i + 1, "fruta": r.fruit or "no reconocida", "calidad": "sin evaluar" if r.fruit_unknown else r.quality,
                "confianza": f"{r.confidence:.0%}", "tamaño": r.size}
               for i, (_, r) in enumerate(results)])
 
@@ -173,6 +173,11 @@ def main():
                  use_container_width=True)
     with col2:
         st.subheader("Resultados")
+        if r.fruit_unknown:
+            st.markdown("### ❔ Fruta no reconocida")
+            st.info("No coincide con las frutas que conoce el sistema, así que no se informa su calidad. "
+                    "Si es una de ellas, elíjala en la barra lateral.")
+            return
         st.markdown(f"### {QUALITY_ICON[r.quality]} Calidad: **{r.quality}**")
         st.progress(min(r.confidence, 1.0), text=f"Confianza: {r.confidence:.1%} "
                     f"(clase más probable: {r.top_class})")
@@ -186,8 +191,9 @@ def main():
         st.caption(f"Diámetro normalizado = {r.diameter_norm:.3f} (diámetro equivalente / diagonal)")
         if r.no_fruit:
             st.info("No se detecta una fruta separable del fondo. Repita la foto.")
-        if r.fruit_unknown:
-            st.info("La fruta no coincide con las del entrenamiento.")
+        if r.missing:
+            st.info("El sistema aprendió con muy pocas frutas de esta variedad en estado "
+                    + " y ".join(r.missing) + ". Tome el resultado solo como orientación.")
         if r.disagreement:
             st.info("Los dos modelos no coinciden.")
         if not r.no_fruit and r.cautious_class != r.top_class:

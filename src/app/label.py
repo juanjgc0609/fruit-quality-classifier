@@ -44,7 +44,8 @@ def agreement(a: pd.DataFrame, b: pd.DataFrame, column: str, order: list[str]) -
 
 def main() -> None:
     st.title("Etiquetado ciego")
-    sample = sample_to_label(pd.read_csv(ANNOTATIONS / "labels.csv"))
+    test = DATA_DIR / "processed" / "manifest_test.csv"     # permite comparar con el modelo
+    sample = sample_to_label(pd.read_csv(test if test.exists() else ANNOTATIONS / "labels.csv"))
     who = st.text_input("Nombre del anotador (sin espacios)").strip()
     if not who.isalnum():
         st.stop()

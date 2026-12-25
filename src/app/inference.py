@@ -24,11 +24,13 @@ from src.data.segmentation import assign_size_class, segment_fruit, segment_inst
 from src.data.views import apply_view
 from src.features.extract import extract_features
 from src.models.metrics import min_cost_decision
+from src.models.ordinal import unimodal_projection
+from src.models.support import color_group, missing_classes
 
 UNSURE = "No seguro"
 # Por debajo de esta desviación estándar de gris la imagen es casi uniforme
 MIN_GRAY_STD = 8.0
-CNN_NAME = "CNN (desde cero)"
+CNN_NAME = "Red neuronal convolucional"
 ML_NAME = "Modelo clásico (HOG + color)"
 
 
@@ -50,6 +52,7 @@ class Analysis:
     cautious_class: str = ""   # clase de costo esperado mínimo
     diameter_cm: float | None = None
     stages_ms: dict | None = None
+    missing: list | None = None    # calidades sin ejemplos de entrenamiento para esta variedad
 
 
 @dataclass
@@ -67,11 +70,14 @@ class Bundle:
     fruit_threshold: float = 0.0
     thresholds_by_fruit: dict | None = None
     cm_factor: float | None = None
+    support: dict | None = None
+    isolator: object = None          # solo si se entrenó con la fruta aislada
 
     def options(self) -> dict:
         return {"kind": self.kind, "view": self.view, "cnn_view": self.cnn_view,
                 "fruit_model": self.fruit_model, "fruit_threshold": self.fruit_threshold,
-                "thresholds_by_fruit": self.thresholds_by_fruit, "cm_factor": self.cm_factor}
+                "thresholds_by_fruit": self.thresholds_by_fruit, "cm_factor": self.cm_factor,
+                "isolator": self.isolator, "support": self.support}
 
 
 def _read_json(path: Path) -> dict:
@@ -87,6 +93,9 @@ def load_bundle(models_dir: Path = MODELS_DIR, processed_dir: Path = PROCESSED_D
     cnn = None
     if with_cnn and (models_dir / "cnn_quality.keras").exists():
         import tensorflow as tf
+        import src.models.cnn  # noqa: F401  registra las capas propias
+        from src.models.ordinal import ordinal_layer
+        ordinal_layer()
         cnn = tf.keras.models.load_model(models_dir / "cnn_quality.keras")
     t = _read_json(processed_dir / "size_thresholds.json")
     mcfg = _read_json(models_dir / "inference_config.json")
@@ -94,7 +103,12 @@ def load_bundle(models_dir: Path = MODELS_DIR, processed_dir: Path = PROCESSED_D
     calib = {name: (cfg.get("temperature", 1.0), cfg.get("threshold", LOW_CONFIDENCE_THRESHOLD))
              for name, cfg in ((ML_NAME, mcfg), (CNN_NAME, ccfg))}
     fruit_path = models_dir / "fruit_model.pkl"
+    isolator = None
+    if _read_json(processed_dir / "clean_config.json").get("clean"):
+        from src.data.isolate import FruitIsolator
+        isolator = FruitIsolator()
     return Bundle(
+        isolator=isolator, support=_read_json(models_dir / "support.json") or None,
         ml=ml, cnn=cnn, thresholds=(t["q33"], t["q66"]), calib=calib,
         kind=mcfg.get("features", "hog_hsv"), view=mcfg.get("view", "full"),
         cnn_view=ccfg.get("view", "full"),
@@ -112,17 +126,30 @@ def apply_temperature(proba: np.ndarray, temperature: float) -> np.ndarray:
     return q / q.sum()
 
 
+def cnn_input(image_rgb: np.ndarray, cnn, view: str = "full") -> np.ndarray:
+    """Imagen (H, W, 3) en [0, 255] del tamaño que espera la red."""
+    shape = getattr(cnn, "input_shape", None)
+    size = (shape[2], shape[1]) if shape else CNN_IMG_SIZE
+    return cv2.resize(apply_view(image_rgb, view), size, interpolation=cv2.INTER_AREA).astype("float32")
+
+
+def cnn_probabilities(cnn, image_rgb: np.ndarray, view: str = "full") -> np.ndarray:
+    """Promedio de la imagen y sus tres volteos, igual que en la evaluación."""
+    x = cnn_input(image_rgb, cnn, view)
+    batch = np.stack([x, x[::-1], x[:, ::-1], x[::-1, ::-1]])
+    return np.asarray(cnn.predict(batch, verbose=0)).mean(0)
+
+
 def predict_quality(image_rgb: np.ndarray, model_name: str, ml, cnn,
                     temperature: float = 1.0, kind: str = "hog_hsv", view: str = "full",
                     cnn_view: str = "full"):
     """Devuelve (índice_clase, confianza, vector_de_probabilidades)."""
     if model_name == CNN_NAME and cnn is not None:
-        x = cv2.resize(apply_view(image_rgb, cnn_view), CNN_IMG_SIZE).astype("float32") / 255.0
-        proba = np.asarray(cnn.predict(x[None], verbose=0)[0])
+        proba = cnn_probabilities(cnn, image_rgb, cnn_view)
     else:
         feats = extract_features(image_rgb, kind, view)
         proba = np.asarray(ml.predict_proba(feats.reshape(1, -1))[0])
-    proba = apply_temperature(proba, temperature)
+    proba = unimodal_projection(apply_temperature(proba, temperature))
     idx = int(np.argmax(proba))
     return idx, float(proba[idx]), proba
 
@@ -132,7 +159,8 @@ def analyze(image_rgb: np.ndarray, model_name: str, ml, cnn, thresholds,
             temperature: float = 1.0, *, kind: str = "hog_hsv", view: str = "full",
             cnn_view: str = "full", fruit: str | None = None, fruit_model=None,
             fruit_threshold: float = 0.0, thresholds_by_fruit: dict | None = None,
-            cm_factor: float | None = None, compare: bool = False) -> Analysis:
+            cm_factor: float | None = None, compare: bool = False,
+            isolator=None, isolated=None, support: dict | None = None) -> Analysis:
     """Pipeline completo de una imagen. Mide el tiempo total y por etapa.
 
     Si `fruit` es None y hay `fruit_model`, la fruta se reconoce; una confianza
@@ -140,7 +168,14 @@ def analyze(image_rgb: np.ndarray, model_name: str, ml, cnn, thresholds,
     `compare=True` y los dos modelos disponibles, un desacuerdo pide revisión.
     """
     t0 = time.perf_counter()
+    if isolator is not None and isolated is None:
+        isolated = isolator(cv2.cvtColor(image_rgb, cv2.COLOR_RGB2BGR))
+    if isolated is not None and isolated.ok:
+        # Misma transformación que en el entrenamiento; tamaño y caja, de la foto original.
+        image_rgb = cv2.cvtColor(isolated.image, cv2.COLOR_BGR2RGB)
     seg = segment_fruit(image_rgb, fix_polarity=SEGMENT_FIX_POLARITY)
+    if isolated is not None and isolated.ok:
+        seg.diameter_norm, seg.bbox = isolated.diameter_norm, isolated.bbox
     t1 = time.perf_counter()
     idx, conf, proba = predict_quality(image_rgb, model_name, ml, cnn, temperature,
                                        kind, view, cnn_view)
@@ -153,7 +188,10 @@ def analyze(image_rgb: np.ndarray, model_name: str, ml, cnn, thresholds,
                                        kind, view, cnn_view)[0] != idx
 
     unknown = False
-    if fruit is None and fruit_model is not None:
+    if fruit is None and hasattr(fruit_model, "recognize"):
+        fruit, _ = fruit_model.recognize(image_rgb)
+        unknown = fruit is None
+    elif fruit is None and fruit_model is not None:
         feats = extract_features(image_rgb, kind, view).reshape(1, -1)
         pf = fruit_model.predict_proba(feats)[0]
         unknown = bool(pf.max() < fruit_threshold)
@@ -164,8 +202,10 @@ def analyze(image_rgb: np.ndarray, model_name: str, ml, cnn, thresholds,
     t3 = time.perf_counter()
 
     gray = cv2.cvtColor(image_rgb, cv2.COLOR_RGB2GRAY)
-    no_fruit = bool(seg.fallback or gray.std() < MIN_GRAY_STD)
-    review = conf < min_confidence or no_fruit or unknown or disagreement
+    no_fruit = bool(seg.fallback or gray.std() < MIN_GRAY_STD
+                    or (isolated is not None and not isolated.ok))
+    missing = missing_classes(support, fruit, color_group(image_rgb), QUALITY_CLASSES)
+    review = conf < min_confidence or no_fruit or unknown or disagreement or bool(missing)
     top = QUALITY_CLASSES[idx]
     cautious = QUALITY_CLASSES[int(min_cost_decision(proba[None])[0])]
     cm = None if cm_factor is None or no_fruit else cm_factor * seg.diameter_norm
@@ -173,7 +213,7 @@ def analyze(image_rgb: np.ndarray, model_name: str, ml, cnn, thresholds,
                     proba=proba, size=size_class, diameter_norm=seg.diameter_norm,
                     bbox=seg.bbox, inference_ms=(t3 - t0) * 1000.0, needs_review=review,
                     no_fruit=no_fruit, fruit=fruit, fruit_unknown=unknown,
-                    disagreement=disagreement, cautious_class=cautious, diameter_cm=cm,
+                    disagreement=disagreement, missing=missing, cautious_class=cautious, diameter_cm=cm,
                     stages_ms={"segmentacion": (t1 - t0) * 1e3, "calidad": (t2 - t1) * 1e3,
                                "fruta_y_tamano": (t3 - t2) * 1e3})
 
@@ -186,6 +226,13 @@ def analyze_many(image_rgb: np.ndarray, model_name: str, ml, cnn, thresholds, **
     fruit = options.get("fruit")
     by_fruit = options.get("thresholds_by_fruit") or {}
     out = []
+    isolator = options.get("isolator")
+    if isolator is not None:
+        for found in isolator.instances(cv2.cvtColor(image_rgb, cv2.COLOR_RGB2BGR)):
+            r = analyze(image_rgb, model_name, ml, cnn, thresholds, isolated=found, **options)
+            r.diameter_cm = None
+            out.append(({"bbox": found.bbox, "diameter_norm": found.diameter_norm}, r))
+        return out
     for inst in segment_instances(image_rgb, allow_multiple=True):
         r = analyze(inst["crop_rgb"], model_name, ml, cnn, thresholds, **options)
         r.diameter_norm = float(inst["diameter_norm"])

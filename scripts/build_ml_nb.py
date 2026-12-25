@@ -261,11 +261,14 @@ nb.md(r"""## 5. Calibración y umbral de abstención (ajustados en validación)
 Las probabilidades de un bosque o de boosting no están necesariamente calibradas. Se
 ajusta una **temperatura** *T* (softmax(log p / T)) minimizando la entropía cruzada en
 validación y se elige el umbral de confianza más bajo cuyo **riesgo selectivo** en
-validación es ≤ 5 %. Ambos se guardan y los usa la aplicación.""")
+validación es ≤ 5 %. Ambos se guardan y los usa la aplicación.
+
+La calidad es **ordinal**. Un clasificador nominal puede decir «Premium 60 %, Descarte
+30 %, Estándar 10 %», que no tiene sentido. Tras calibrar se aplica la proyección unimodal
+de `src/models/ordinal.py`: la decisión no cambia y la segunda clase más probable siempre
+es vecina de la primera.""")
 nb.code(r'''def calibrated(model, X, T):
-    p = np.clip(model.predict_proba(X), 1e-9, 1.0)
-    z = np.log(p) / T; z -= z.max(1, keepdims=True)
-    q = np.exp(z); return q / q.sum(1, keepdims=True)
+    return cal.calibrated(model.predict_proba(X), T)
 
 CAL = {}
 for name, mdl in [('Random Forest', rf), ('XGBoost', xg)]:
@@ -330,29 +333,80 @@ alone = pd.DataFrame(alone); print(alone.round(4).to_string(index=False))
 alone.to_csv(MODELS_DIR / "family_ablation.csv", index=False)''')
 
 nb.md(r"""### 7.2 Reconocimiento de la fruta y rechazo de frutas desconocidas
-La aplicación necesita saber la fruta para usar sus terciles de tamaño y para avisar
-cuando la foto no es de una fruta conocida. El umbral de rechazo se fija como el
-percentil 5 de la confianza en validación. Si existe `data/external_unknown/` con fotos de
-otras frutas u objetos, se mide qué fracción se rechaza.""")
+Un clasificador que solo conoce seis frutas siempre responde una de ellas: un limón
+saldría como lima o como naranja, y su calidad no tendría sentido. Se
+comparan dos opciones sobre los mismos rasgos (MobileNetV2 congelada):
+
+* **solo umbral**: rechazar si la probabilidad máxima es baja;
+* **clase "otra" más umbral**: entrenar además con frutas ajenas al proyecto
+  (*outlier exposure*, Hendrycks et al., 2019).
+
+Sea $p_k(x)$ la probabilidad de la fruta $k$ entre las $K$ conocidas. Se rechaza $x$ si
+$\max_{k \le K} p_k(x) < \tau$, con $\tau$ el percentil 5 de esa cantidad en validación, es decir,
+se acepta el 95 % de las frutas conocidas. El rechazo se mide en **especies que no se
+usaron para entrenar** (limón, pera, tomate, mango...). El control son variedades conocidas
+de otro conjunto, como la manzana verde Granny Smith, que tampoco se usa para entrenar: si
+se rechazara, el modelo estaría detectando el cambio de cámara y no la especie.
+
+Los datos se preparan con `python scripts/get_unknown_fruits.py`.""")
 nb.code(r'''from src.config import DATA_DIR
-fruit_model = make_pipeline(StandardScaler(), LogisticRegression(max_iter=3000, C=0.01, class_weight='balanced'))
-fruit_model.fit(Xb, m_tr.loc[base, 'fruit'])
-pv = fruit_model.predict_proba(Xva).max(1)
-fruit_thr = float(np.percentile(pv, 5))
-fruit_acc = float(np.mean(fruit_model.predict(Xva) == m_va['fruit']))
-print(f"Exactitud de fruta en validación: {fruit_acc:.3f} | umbral de rechazo: {fruit_thr:.2f}")
-joblib.dump(fruit_model, MODELS_DIR / "fruit_model.pkl")
-FRUIT = {'accuracy_val': fruit_acc, 'threshold': fruit_thr}
-unknown_dir = DATA_DIR / "external_unknown"
-files = [p for p in unknown_dir.rglob('*') if p.suffix.lower() in ('.jpg', '.jpeg', '.png')] if unknown_dir.exists() else []
-if files:
-    Xu = np.vstack([extract_features(load_image_rgb(p), KIND, VIEW) for p in files])
-    FRUIT['unknown_n'] = len(files)
-    FRUIT['unknown_rejected_pct'] = float(100 * np.mean(fruit_model.predict_proba(Xu).max(1) < fruit_thr))
-    print(f"Fuera de catálogo: {len(files)} fotos, rechazadas {FRUIT['unknown_rejected_pct']:.1f}%")
+from src.data.io import IMAGE_EXTS
+from src.models.fruit_id import Embedder, FruitRecognizer
+embed = Embedder(weights=None if SMOKE else 'imagenet')
+load_all = lambda paths: embed(load_image_rgb(p) for p in paths)
+rows_tr = m_tr[base].reset_index(drop=True)
+Ztr, Zva = load_all(rows_tr['abs_path']), load_all(m_va['abs_path'])
+
+UNK = DATA_DIR / "external_unknown"
+def folder(name):
+    return sorted(p for p in (UNK / name).rglob('*') if p.suffix.lower() in IMAGE_EXTS) if (UNK / name).exists() else []
+unk_tr, unk_te, seen_other, known_tr = (folder(n) for n in ('train', 'test', 'conocidas_test', 'conocidas_train'))
+Ztest = load_all(m_te['abs_path'])
+Zutr, Zute, Zso = (load_all(f) if f else None for f in (unk_tr, unk_te, seen_other))
+candidates = {'solo umbral': FruitRecognizer(embed).fit(Ztr, rows_tr['fruit'])}
+if Zutr is not None:
+    Zk, fk = Ztr, rows_tr['fruit'].values
+    if known_tr:          # otra cámara para las mismas frutas
+        Zk = np.concatenate([Ztr, load_all(known_tr)]); fk = np.concatenate([fk, [p.parent.parent.name for p in known_tr]])
+    candidates['clase otra + umbral'] = FruitRecognizer(embed).fit(Zk, fk, Zutr)
+report = []
+for name, rec in candidates.items():
+    rec.calibrate(Zva)
+    fruit_te, conf_te = rec.scores(Ztest)
+    row = {'opción': name, 'umbral': rec.threshold, 'exactitud de fruta (test)': float(np.mean(fruit_te == m_te['fruit'])),
+           'conocidas aceptadas (test) %': 100 * float(np.mean(conf_te >= rec.threshold))}
+    if Zso is not None:
+        f_o, c_o = rec.scores(Zso); real = np.array([p.parent.parent.name for p in seen_other])
+        row['variedades nuevas bien reconocidas %'] = 100 * float(np.mean((c_o >= rec.threshold) & (f_o == real)))
+    if Zute is not None: row['especies no vistas rechazadas %'] = 100 * float(np.mean(rec.scores(Zute)[1] < rec.threshold))
+    report.append(row)
+report = pd.DataFrame(report); print(report.round(3).T.to_string(header=False))
+report.to_csv(MODELS_DIR / "fruit_rejection.csv", index=False)
+best_rec = candidates.get('clase otra + umbral', candidates['solo umbral'])
+if Zute is not None:
+    f_u, c_u = best_rec.scores(Zute)
+    by_species = pd.DataFrame({'especie': [p.parent.name for p in unk_te], 'rechazada': c_u < best_rec.threshold, 'se parece a': f_u})
+    print(by_species.groupby('especie').agg(n=('rechazada', 'size'), rechazo=('rechazada', 'mean'),
+          parecida=('se parece a', lambda s: s.mode().iat[0])).round(2).to_string())
 else:
-    print("PENDIENTE: no hay fotos fuera de catálogo en data/external_unknown/.")
-json.dump(FRUIT, open(MODELS_DIR / "fruit_config.json", "w"), indent=1)''')
+    print("PENDIENTE: ejecute scripts/get_unknown_fruits.py para entrenar y medir el rechazo.")
+joblib.dump(best_rec, MODELS_DIR / "fruit_model.pkl")
+last = report.iloc[-1].to_dict()
+json.dump({'threshold': best_rec.threshold, 'option': last.pop('opción'), 'metrics': last},
+          open(MODELS_DIR / "fruit_config.json", "w"), indent=1, ensure_ascii=False)''')
+
+nb.md(r"""### 7.2.1 Variedades sin ejemplos de todas las calidades
+En FruitNet hay manzanas y naranjas verdes en buen estado, pero casi ninguna dañada. El
+modelo puede aprender que lo verde es Premium. Se cuenta cuántas frutas distintas hay por
+fruta, color y calidad; donde falta una calidad, la aplicación muestra el resultado solo
+como orientación y pide revisión. La solución de fondo es fotografiar esas frutas dañadas.""")
+nb.code(r'''from src.models.support import color_group, support_table, MIN_EXAMPLES
+tr_all = m_tr[base]
+colors = [color_group(load_image_rgb(p)) for p in tr_all['abs_path']]
+SUPPORT = support_table(tr_all['fruit'], colors, tr_all['quality'], tr_all['group_id'])
+print(f"Frutas distintas en entrenamiento (mínimo {MIN_EXAMPLES} por calidad):")
+print(pd.DataFrame(SUPPORT).T.reindex(columns=QUALITY_CLASSES).fillna(0).astype(int).to_string())
+json.dump(SUPPORT, open(MODELS_DIR / "support.json", "w"), indent=1, ensure_ascii=False)''')
 
 nb.md(r"""## 7.3 Decisiones adicionales, comparadas en validación
 Ninguna usa el test ni cambia el modelo ya elegido; muestran qué se habría ganado.

@@ -42,7 +42,7 @@ demo = te.groupby('quality', group_keys=False).head(2)
 for name, (cnn, T, t) in models.items():
     print(f"\n{name} (T={T:.2f}, umbral={t:.2f})")
     for _, r in demo.iterrows():
-        a = analyze(load_image_rgb(r['abs_path']), name, ml, cnn, thr_size, t, T, **opts)
+        a = analyze(load_image_rgb(r['original']), name, ml, cnn, thr_size, t, T, **opts)
         print(f"  real={r['quality']:9s} | respuesta={a.quality:9s} | confianza={a.confidence:.2f} | fruta={a.fruit} | tamaño={a.size:8s} | {a.inference_ms:.0f} ms")''')
 
 nb.md(r"""## 3. Casos límite
@@ -61,7 +61,7 @@ for case, img in cases.items():
 edge = pd.DataFrame(rows); print(edge.to_string(index=False))''')
 
 nb.md("## 4. Latencia y criterio de aceptación")
-nb.code(r'''imgs = [load_image_rgb(p) for p in te['abs_path'].head(20 if SMOKE else 100)]
+nb.code(r'''imgs = [load_image_rgb(p) for p in te['original'].head(20 if SMOKE else 100)]
 for name, (cnn, T, t) in models.items():
     lat = latency_ms(lambda im: analyze(im, name, ml, cnn, thr_size, t, T, **opts), [(i,) for i in imgs])
     ok = lat['median_ms'] < TARGETS['latency_ms']
