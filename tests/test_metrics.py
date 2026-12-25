@@ -43,3 +43,17 @@ def test_bootstrap_ci_contains_point_estimate():
     f = lambda a, b: f1_score(a, b, average="macro")
     lo, hi = bootstrap_ci(y, p, f, n_boot=300)
     assert lo <= f(y, p) <= hi and hi - lo < 0.15
+
+
+def test_clopper_pearson_known_values():
+    from src.models.metrics import clopper_pearson
+    lo, hi = clopper_pearson(10, 353)
+    assert 0.013 < lo < 0.016 and 0.050 < hi < 0.056      # IC 95 % exacto de 10/353
+    assert clopper_pearson(0, 50)[0] == 0.0 and clopper_pearson(50, 50)[1] == 1.0
+
+
+def test_cramers_v_matches_reported_size_quality_association():
+    from src.models.metrics import cramers_v
+    v, chi2, dof, p = cramers_v([[52, 123, 190], [129, 102, 127], [145, 138, 70]])
+    assert dof == 4 and chi2 == pytest.approx(106.2, abs=0.1) and v == pytest.approx(0.222, abs=0.001)
+    assert p < 1e-20

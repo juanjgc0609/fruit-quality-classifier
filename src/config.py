@@ -66,6 +66,9 @@ SIZE_CLASSES: list[str] = ["Pequeño", "Mediano", "Grande"]
 # (p. ej. Pomegranate_Good inflaba Premium, hallazgo del EDA §2.3) y reduce el
 # desbalanceo. El residual se corrige con class_weight='balanced'.
 CAP_PER_FRUIT_QUALITY: int = 400
+# Tope adicional por (fruta × calidad × fuente): reduce la confusión fuente-clase.
+# None desactiva el tope (comportamiento del proyecto original).
+CAP_PER_FRUIT_QUALITY_SOURCE: int | None = 200
 
 # Enriquecimiento con la carpeta Mixed (segmentación multi-fruta)
 # La carpeta Kaggle "Mixed" tiene varias frutas por foto. La segmentamos en
@@ -104,3 +107,20 @@ COST_MATRIX: list[list[float]] = [
     [1.5, 0.0, 1.0],      # real Estándar
     [10.0, 5.0, 0.0],     # real Descarte
 ]
+
+
+# Segmentación: corregir la polaridad de Otsu (fondos claros uniformes devolvían la
+# imagen completa como "fruta"). Los resultados se recalculan con este valor.
+SEGMENT_FIX_POLARITY: bool = True
+
+# Selección de modelos: pliegues de la validación cruzada agrupada.
+CV_FOLDS: int = 5
+
+# Potencia supuesta (W) para estimar la energía de cómputo. NO es una medición:
+# debe reemplazarse por la lectura de un medidor si se dispone de uno.
+ASSUMED_POWER_W: tuple[float, float] = (45.0, 100.0)
+
+# Umbrales de aceptación definidos en la fase de negocio (criterios SMART).
+TARGETS: dict[str, float] = {
+    "accuracy": 0.88, "f1_macro": 0.85, "recall_descarte": 0.92, "latency_ms": 500.0,
+}

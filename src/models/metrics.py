@@ -71,17 +71,61 @@ def mcnemar_exact(y_true, pred_a, pred_b) -> dict:
 
 
 def bootstrap_ci(y_true, y_pred, metric, n_boot: int = 2000, seed: int = 42,
-                 alpha: float = 0.05) -> tuple[float, float]:
-    """Intervalo de confianza percentil (1-alpha) por bootstrap de las imágenes.
+                 alpha: float = 0.05, groups=None) -> tuple[float, float]:
+    """Intervalo de confianza percentil (1-alpha) por bootstrap.
 
-    Nota: remuestrea imágenes, no grupos de casi-duplicados; con el split agrupado
-    el test ya no contiene ráfagas de entrenamiento, pero el IC puede ser algo
-    optimista si el propio test contiene ráfagas.
+    Con `groups` (group_id de casi-duplicados) se remuestrean GRUPOS completos, que
+    es lo correcto cuando el test contiene ráfagas de la misma fruta: remuestrear
+    imágenes sueltas subestimaría la incertidumbre. Sin `groups` remuestrea imágenes.
     """
     rng = np.random.default_rng(seed)
     y = np.asarray(y_true)
     p = np.asarray(y_pred)
     n = len(y)
-    vals = [metric(y[i], p[i]) for i in (rng.integers(0, n, n) for _ in range(n_boot))]
+    if groups is None:
+        draws = (rng.integers(0, n, n) for _ in range(n_boot))
+    else:
+        g = np.asarray(groups)
+        uniq, inv = np.unique(g, return_inverse=True)
+        members = [np.flatnonzero(inv == k) for k in range(len(uniq))]
+        draws = (np.concatenate([members[k] for k in rng.integers(0, len(uniq), len(uniq))])
+                 for _ in range(n_boot))
+    vals = [metric(y[i], p[i]) for i in draws]
     lo, hi = np.quantile(vals, [alpha / 2, 1 - alpha / 2])
     return float(lo), float(hi)
+
+
+def paired_bootstrap_diff(y_true, pred_a, pred_b, metric, n_boot: int = 2000,
+                          seed: int = 42, groups=None) -> dict:
+    """Diferencia metric(A) - metric(B) con IC bootstrap pareado (mismas imágenes)."""
+    rng = np.random.default_rng(seed)
+    y, a, b = map(np.asarray, (y_true, pred_a, pred_b))
+    n = len(y)
+    if groups is None:
+        draws = [rng.integers(0, n, n) for _ in range(n_boot)]
+    else:
+        uniq, inv = np.unique(np.asarray(groups), return_inverse=True)
+        members = [np.flatnonzero(inv == k) for k in range(len(uniq))]
+        draws = [np.concatenate([members[k] for k in rng.integers(0, len(uniq), len(uniq))])
+                 for _ in range(n_boot)]
+    d = np.array([metric(y[i], a[i]) - metric(y[i], b[i]) for i in draws])
+    lo, hi = np.quantile(d, [0.025, 0.975])
+    return {"diff": float(metric(y, a) - metric(y, b)), "ci": (float(lo), float(hi)),
+            "significant": bool(lo > 0 or hi < 0)}
+
+
+def clopper_pearson(k: int, n: int, alpha: float = 0.05) -> tuple[float, float]:
+    """Intervalo exacto (Clopper-Pearson) para una proporción k/n."""
+    from scipy.stats import beta
+    lo = 0.0 if k == 0 else float(beta.ppf(alpha / 2, k, n - k + 1))
+    hi = 1.0 if k == n else float(beta.ppf(1 - alpha / 2, k + 1, n - k))
+    return lo, hi
+
+
+def cramers_v(table) -> tuple[float, float, int, float]:
+    """(V de Cramér, χ², grados de libertad, p) de una tabla de contingencia."""
+    from scipy.stats import chi2_contingency
+    t = np.asarray(table)
+    chi2, p, dof, _ = chi2_contingency(t)
+    v = float(np.sqrt(chi2 / (t.sum() * (min(t.shape) - 1))))
+    return v, float(chi2), int(dof), float(p)

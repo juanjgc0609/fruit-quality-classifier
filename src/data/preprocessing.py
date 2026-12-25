@@ -30,6 +30,7 @@ from src.data.dedup import assign_groups
 from src.config import (
     CAP_MIXED_PER_FRUIT_QUALITY,
     CAP_PER_FRUIT_QUALITY,
+    CAP_PER_FRUIT_QUALITY_SOURCE,
     DAMAGE_PREMIUM_MAX,
     DAMAGE_STANDARD_MAX,
     EXTERNAL_DIR,
@@ -43,6 +44,7 @@ from src.config import (
     QUALITY_TO_IDX,
     RAW_DIR,
     SEED,
+    SEGMENT_FIX_POLARITY,
     TEST_RATIO,
     VAL_RATIO,
 )
@@ -97,7 +99,7 @@ def load_combined_labels() -> pd.DataFrame:
     La carpeta Kaggle "Mixed Qualit_Fruits" NO coincide con el patrón
     "* Quality_Fruits", así que queda excluida automáticamente (se trata aparte
     como enriquecimiento). Escanear carpetas (en vez de leer labels.csv) hace que
-    el Regular externo —clasificado a mano— entre sin depender de catálogos viejos.
+    el Regular externo entre sin depender de catálogos viejos.
     """
     kag = _scan_folder_dataset(EXTERNAL_DIR, "kaggle")
     own = _scan_folder_dataset(RAW_DIR, "propio")
@@ -131,19 +133,25 @@ def regenerate_labels_csv(df: pd.DataFrame | None = None) -> pd.DataFrame:
     return out
 
 
-def apply_cap(df: pd.DataFrame, cap: int = CAP_PER_FRUIT_QUALITY) -> pd.DataFrame:
-    """Submuestrea cada combinación (fruta × calidad) a lo sumo a `cap` ejemplos.
+def apply_cap(df: pd.DataFrame, cap: int = CAP_PER_FRUIT_QUALITY,
+              cap_per_source: int | None = None) -> pd.DataFrame:
+    """Submuestrea para que ninguna fruta ni fuente domine una clase.
 
-    Evita que una fruta domine una clase (p. ej. Pomegranate_Good en Premium,
-    hallazgo del EDA §2.3) y reduce el costo de cómputo.
+    1. Si `cap_per_source` está definido, limita cada (fruta × calidad × fuente).
+       Reduce la confusión fuente-clase: sin este tope, una clase puede venir casi
+       toda de una sola fuente y el modelo aprende la fuente en vez de la calidad.
+    2. Limita cada (fruta × calidad) a `cap` ejemplos (evita, p. ej., que
+       Pomegranate_Good domine Premium, hallazgo del EDA §2.3).
     """
+    if cap_per_source is not None:
+        df = pd.concat([g.sample(min(len(g), cap_per_source), random_state=SEED)
+                        for _, g in df.groupby(["fruit", "quality", "source"])])
     parts = []
     for _, grp in df.groupby(["fruit", "quality"]):
         if len(grp) > cap:
             grp = grp.sample(cap, random_state=SEED)
         parts.append(grp)
-    out = pd.concat(parts).sample(frac=1, random_state=SEED).reset_index(drop=True)
-    return out
+    return pd.concat(parts).sample(frac=1, random_state=SEED).reset_index(drop=True)
 
 
 def stratified_split(df: pd.DataFrame) -> pd.DataFrame:
@@ -209,7 +217,8 @@ def estimate_sizes(df: pd.DataFrame) -> pd.DataFrame:
     diam = []
     for p in tqdm(df["abs_path"], desc="segmentando"):
         img = load_image_rgb(p)
-        diam.append(segment_fruit(img).diameter_norm if img is not None else float("nan"))
+        diam.append(segment_fruit(img, fix_polarity=SEGMENT_FIX_POLARITY).diameter_norm
+                    if img is not None else float("nan"))
     df = df.copy()
     df["diameter_norm"] = diam
 
@@ -280,7 +289,7 @@ def build_manifests(cap: int = CAP_PER_FRUIT_QUALITY, with_size: bool = True) ->
     """Pipeline completo. Devuelve el DataFrame y guarda los manifests."""
     df = load_combined_labels()
     regenerate_labels_csv(df)          # labels.csv limpio (un solo esquema)
-    df = apply_cap(df, cap)
+    df = apply_cap(df, cap, CAP_PER_FRUIT_QUALITY_SOURCE)
     # Anti-fuga: agrupar casi-duplicados y dividir por grupo.
     df["group_id"] = assign_groups(df["abs_path"].tolist())
     df = grouped_split(df)
@@ -320,7 +329,8 @@ def build_manifests(cap: int = CAP_PER_FRUIT_QUALITY, with_size: bool = True) ->
             json.dumps({"q33": thresholds[0], "q66": thresholds[1]}))
     # Invalidar el cache de features: los manifests cambiaron y las features
     # cacheadas (.npy) quedarían desalineadas con las nuevas particiones.
-    for f in list(PROCESSED_DIR.glob("X_*.npy")) + list(PROCESSED_DIR.glob("y_*.npy")):
+    for f in (list(PROCESSED_DIR.glob("X_*.npy")) + list(PROCESSED_DIR.glob("y_*.npy"))
+              + list(PROCESSED_DIR.glob("keep_*.npy"))):
         f.unlink()
     print(f"[build] manifests guardados en {PROCESSED_DIR} (cache de features invalidado)")
     return df
@@ -365,7 +375,8 @@ def build_own_manifest(raw_dir=None) -> pd.DataFrame:
     diam, size = [], []
     for p in own["abs_path"]:
         img = load_image_rgb(p)
-        d = segment_fruit(img).diameter_norm if img is not None else float("nan")
+        d = (segment_fruit(img, fix_polarity=SEGMENT_FIX_POLARITY).diameter_norm
+             if img is not None else float("nan"))
         diam.append(d)
         size.append(assign_size_class(d, thr) if pd.notna(d) else "Mediano")
     own["diameter_norm"] = diam

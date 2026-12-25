@@ -57,27 +57,35 @@ def extract_features(image_rgb: np.ndarray) -> np.ndarray:
     return np.concatenate([hog_vec, color_vec]).astype(np.float32)
 
 
-def build_feature_matrix(df, cache_name: str, use_cache: bool = True):
+def build_feature_matrix(df, cache_name: str, use_cache: bool = True, return_keep: bool = False):
     """Construye (y cachea) la matriz X y el vector y para un manifest.
 
-    `df` debe tener columnas `abs_path` y `quality_idx`.
-    Devuelve (X, y) como arreglos numpy.
+    `df` debe tener columnas `abs_path` y `quality_idx`. Las imágenes ilegibles se
+    omiten; `keep` (máscara booleana sobre las filas de `df`) permite alinear
+    metadatos (fuente, fruta, grupo) con X e y. Devuelve (X, y) o (X, y, keep).
     """
     cache_x = PROCESSED_DIR / f"X_{cache_name}.npy"
     cache_y = PROCESSED_DIR / f"y_{cache_name}.npy"
-    if use_cache and cache_x.exists() and cache_y.exists():
-        return np.load(cache_x), np.load(cache_y)
+    cache_k = PROCESSED_DIR / f"keep_{cache_name}.npy"
+    if use_cache and cache_x.exists() and cache_y.exists() and cache_k.exists():
+        out = (np.load(cache_x), np.load(cache_y))
+        return (*out, np.load(cache_k)) if return_keep else out
 
     feats, labels = [], []
-    for _, row in tqdm(df.iterrows(), total=len(df), desc=f"features[{cache_name}]"):
+    keep = np.zeros(len(df), dtype=bool)
+    for i, (_, row) in enumerate(tqdm(df.iterrows(), total=len(df), desc=f"features[{cache_name}]")):
         img = load_image_rgb(row["abs_path"])
         if img is None:
             continue
         feats.append(extract_features(img))
         labels.append(int(row["quality_idx"]))
+        keep[i] = True
+    if not keep.all():
+        print(f"[features] {int((~keep).sum())} imágenes ilegibles omitidas en '{cache_name}'")
 
     X = np.vstack(feats)
     y = np.asarray(labels)
     np.save(cache_x, X)
     np.save(cache_y, y)
-    return X, y
+    np.save(cache_k, keep)
+    return (X, y, keep) if return_keep else (X, y)
