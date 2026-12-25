@@ -24,6 +24,8 @@ while not (ROOT / "src").exists() and ROOT != ROOT.parent:
     ROOT = ROOT.parent
 sys.path.insert(0, str(ROOT))
 
+import json
+
 import joblib
 import numpy as np
 import streamlit as st
@@ -48,15 +50,22 @@ RECOMMENDATION = {
 #  Carga de modelos (cacheada)
 @st.cache_resource
 def load_quality_models():
-    """Carga los modelos de calidad y los umbrales de tamaño una sola vez."""
-    ml = joblib.load(MODELS_DIR / "best_quality_ml.pkl")          # XGBoost
+    """Carga modelos, umbrales de tamaño y calibración una sola vez."""
+    ml = joblib.load(MODELS_DIR / "best_quality_ml.pkl")
     cnn = None
     keras_path = MODELS_DIR / "cnn_quality.keras"
     if keras_path.exists():
         import tensorflow as tf
         cnn = tf.keras.models.load_model(keras_path)
     thresholds = load_size_thresholds()
-    return ml, cnn, thresholds
+    # Temperatura y umbral que los notebooks ajustan en validación, por modelo
+    calib = {ML_NAME: (1.0, LOW_CONFIDENCE_THRESHOLD), CNN_NAME: (1.0, LOW_CONFIDENCE_THRESHOLD)}
+    for name, fname in ((ML_NAME, "inference_config.json"), (CNN_NAME, "cnn_inference.json")):
+        path = MODELS_DIR / fname
+        if path.exists():
+            cfg = json.loads(path.read_text(encoding="utf-8"))
+            calib[name] = (cfg["temperature"], cfg["threshold"])
+    return ml, cnn, thresholds, calib
 
 
 #  Interfaz
@@ -65,7 +74,7 @@ def main():
     st.caption("Fase 6 (Despliegue) · Algoritmos y Programación III · Universidad Icesi")
 
     try:
-        ml, cnn, thresholds = load_quality_models()
+        ml, cnn, thresholds, calib = load_quality_models()
     except FileNotFoundError:
         st.error("No se encontraron los modelos en `models/saved/`. "
                  "Ejecuta primero las Fases 3 y 4 (notebooks).")
@@ -79,8 +88,10 @@ def main():
             model_options.append(CNN_NAME)
         model_name = st.radio("Modelo de calidad", model_options)
         mode = st.radio("Entrada", ["📁 Subir imagen", "📷 Cámara"])
-        min_conf = st.slider("Confianza mínima para decidir", 0.34, 0.95,
-                             LOW_CONFIDENCE_THRESHOLD, 0.01,
+        temperature, default_thr = calib[model_name]
+        min_conf = st.slider("Confianza mínima para decidir", 0.34, 0.99,
+                             float(min(max(default_thr, 0.34), 0.99)), 0.01,
+                             key=f"thr_{model_name}",
                              help="Por debajo de este valor el sistema responde 'No seguro'.")
         st.markdown("---")
         st.markdown("**Clases de calidad**")
@@ -107,7 +118,7 @@ def main():
 
     image_rgb = np.array(image.convert("RGB"))
     with st.spinner("Analizando…"):
-        r = analyze(image_rgb, model_name, ml, cnn, thresholds, min_conf)
+        r = analyze(image_rgb, model_name, ml, cnn, thresholds, min_conf, temperature)
 
     col1, col2 = st.columns(2)
     with col1:
@@ -120,6 +131,8 @@ def main():
                     f"(clase más probable: {r.top_class})")
         st.markdown(f"### 📏 Tamaño: **{r.size}**")
         st.caption(f"Diámetro normalizado = {r.diameter_norm:.3f} (diámetro equivalente / diagonal)")
+        if r.no_fruit:
+            st.info("No se detecta una fruta separable del fondo. Repita la foto.")
         kind, msg = RECOMMENDATION[r.quality]
         getattr(st, kind)(msg)
         with st.expander("Detalle de probabilidades por clase"):
