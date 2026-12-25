@@ -11,12 +11,19 @@
 | Selección | Hiperparámetros por CV agrupada; variantes por validación; test al final | `test_log.json` registra cada apertura |
 | Incertidumbre | Bootstrap por grupos, McNemar con corrección de Holm, intervalos de Wilson y Clopper-Pearson | Notebook 5 |
 | Decisión | Temperatura y umbral ajustados en validación; abstención; regla de mínimo costo como aviso | Notebook 5 y aplicación |
+| Mano y fondo | Segmentador preentrenado (YOLOE) que conserva solo la fruta, sobre blanco; se descartan las tapadas, borrosas o con menos de 64 px | `data/clean/report.csv` y hojas en `data/clean/review/` |
+| Muesca del dedo | Relleno si es pequeña y muescas aleatorias en las tres clases al entrenar | Control de silueta (notebook 4) |
+| Conjuntos públicos | Se añaden en `data/public/`; cada uno es una fuente. Madurez no se convierte en calidad | Leave-one-source-out (notebook 5) |
+| Escala ordinal | La CNN usa umbrales acumulados; los modelos clásicos, proyección unimodal | Notebook 5, sección 4.3 |
+| Red neuronal | CNN simple, residual y MobileNetV2 ajustada; elige validación con tres semillas | `cnn_candidates_val.csv` |
+| Frutas ajenas | Clase "otra" entrenada con Fruits-360 y umbral en validación; sin calidad si no se reconoce | `fruit_rejection.csv`, con especies no vistas |
+| Variedades incompletas | Si una fruta y color no tiene al menos 10 frutas de cada calidad en entrenamiento, se pide revisión | `support.json` |
+| Revisión humana | Umbral con error máximo certificado; la persona revisa solo el resto | Notebook 5, sección 5.2 |
 | Tamaño | Terciles globales y por fruta sobre train; centímetros solo con medidas de referencia | Notebooks 3 y 5 |
 
 ## Alternativas implementadas como comparación
 
-Se miden en validación y no cambian el modelo elegido: red multitarea, ajuste fino de
-MobileNetV2, fruta en *one-hot* y un modelo por fruta, pesos por celda, *gray world*,
+Se miden en validación y no cambian el modelo elegido: fruta en *one-hot* y un modelo por fruta, pesos por celda, *gray world*,
 nitidez igualada, CV anidada (notebook 4) y U2-Net frente a Otsu si se instala `rembg`
 (notebook 3). La aplicación ofrece varias frutas por foto, video (`src/app/live.py`),
 medida en centímetros con una moneda y etiquetado ciego (`src/app/label.py`).
@@ -25,7 +32,7 @@ medida en centímetros con una moneda y etiquetado ciego (`src/app/label.py`).
 
 | Alternativa | Razón |
 |---|---|
-| Detector entrenado (YOLO) | Requiere cajas anotadas que no existen en los datos |
+| Detector propio de frutas | Requiere cajas anotadas que no existen en los datos; se usa uno preentrenado solo para recortar |
 | Marcador de referencia impreso (ArUco) | Requiere un montaje de captura que no existe en los datos |
 
 ## Sin validar con fotos reales

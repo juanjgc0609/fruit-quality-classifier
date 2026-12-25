@@ -5,7 +5,7 @@
 ```
 Imagen (archivo o cámara) -> RGB en memoria
    |-> segmentación Otsu + morfología (src/data/segmentation.py) -> diámetro normalizado -> tamaño (umbrales del train)
-   |-> modelo de calidad:  XGBoost (HOG + color HSV)  o  CNN desde cero (96x96)
+   |-> modelo de calidad:  XGBoost (HOG + color HSV)  o  red neuronal elegida en validación
         -> probabilidades por clase -> si max p < umbral: "No seguro"
    -> interfaz Streamlit: caja de la fruta, calidad, confianza, tamaño, tiempo de análisis
 ```

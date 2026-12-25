@@ -19,6 +19,23 @@ Marco de referencia: *ACM Code of Ethics and Professional Conduct* (2018), princ
 | Privacidad de quien use la aplicación | ACM 1.6 | La imagen se procesa en memoria y no se guarda ni se envía a terceros; solo se registran las correcciones (sin imagen) | Aplicada: `src/app/app.py` (`log_correction`) |
 | Opacidad del modelo | ACM 1.3 | La aplicación muestra probabilidades por clase y la caja de la fruta detectada; Grad-CAM queda como mejora | Aplicada (probabilidades) / trabajo futuro (Grad-CAM) |
 
+### 1.1 Por qué aplica cada principio
+
+- **Evitar el daño (ACM 1.2) y evaluar riesgos (2.5).** Quien compra no puede ver el error
+  del modelo; quien lo despliega sí puede medirlo. Por eso se informa la cota superior de
+  Descartes aceptados y no solo la exactitud.
+- **Honestidad (1.3).** Un sistema que siempre responde aparenta saber más de lo que sabe.
+  Si la fruta no es una de las seis conocidas, la aplicación dice que no la reconoce y no
+  informa calidad.
+- **Equidad (1.4).** Un error concentrado en una fruta o una región perjudica a quien
+  produce esa fruta. Se informa el desempeño por fruta y por fuente, no solo el promedio.
+- **Trabajo ajeno (1.5).** El conjunto propio se reunió entre todo el curso y contiene
+  imágenes de conjuntos públicos. Se separan por origen y se citan; llamarlas propias sería
+  falso.
+- **Privacidad (1.6, Ley 1581 de 2012).** Una foto de una fruta en la mano puede llevar
+  ubicación en sus metadatos y rasgos de una persona. El aislamiento elimina la mano y el
+  fondo de las imágenes con que se entrena, y `privacy.py` elimina los metadatos.
+
 ## 2. Matriz de impactos y mitigaciones
 
 | Dimensión | Impacto positivo | Riesgo | Mitigación | Evidencia o supuesto |

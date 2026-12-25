@@ -31,7 +31,7 @@ Recall de Descarte con XGBoost: 0,935. Los errores se concentran en clases adyac
 | 5. Evaluación | `notebooks/5_evaluation/model_evaluation.ipynb`, `src/models/metrics.py` | Comparación con la línea base, matrices, errores, desglose por fuente |
 | 6. Despliegue | `src/app/` ([`docs/DESPLIEGUE.md`](docs/DESPLIEGUE.md)) | Aplicación Streamlit con carga de imagen o cámara y abstención por confianza |
 
-Documentación adicional: [`docs/DECISIONES.md`](docs/DECISIONES.md), [`docs/GUIA_ANOTACION.md`](docs/GUIA_ANOTACION.md), [`docs/ETICA_E_IMPACTOS.md`](docs/ETICA_E_IMPACTOS.md) (dilemas, principios, medidas y matriz de impactos), [`docs/MODEL_CARD.md`](docs/MODEL_CARD.md), [`docs/AUDITORIA_Y_CORRECCIONES.md`](docs/AUDITORIA_Y_CORRECCIONES.md) (hallazgos, correcciones y limitaciones conocidas), [`data/README.md`](data/README.md) (datos y criterios de etiquetado).
+Documentación adicional: [`docs/DECISIONES.md`](docs/DECISIONES.md), [`docs/CRITERIOS_INFORME.md`](docs/CRITERIOS_INFORME.md) (rúbrica, subtarea por subtarea), [`docs/GUIA_ANOTACION.md`](docs/GUIA_ANOTACION.md), [`docs/ETICA_E_IMPACTOS.md`](docs/ETICA_E_IMPACTOS.md) (dilemas, principios, medidas y matriz de impactos), [`docs/MODEL_CARD.md`](docs/MODEL_CARD.md), [`docs/AUDITORIA_Y_CORRECCIONES.md`](docs/AUDITORIA_Y_CORRECCIONES.md) (hallazgos, correcciones y limitaciones conocidas), [`data/README.md`](data/README.md) (datos y criterios de etiquetado).
 
 El informe IEEE está en [`reports/final/`](reports/final/) y el guion del video en [`reports/final/guion_video.md`](reports/final/guion_video.md).
 
@@ -45,7 +45,15 @@ pip install -r requirements-dev.txt                                    # pytest
 ```
 
 1. **Datos.** Descargar el dataset de Kaggle (`ryandpark/fruit-quality-classification`, estructura FruitNet) en `data/external/` y colocar el conjunto propio en `data/raw/` (estructura en [`data/README.md`](data/README.md)). Los datos no se versionan.
-2. **Entrenamiento.** Ejecutar en orden los notebooks de las fases 2 a 5 (`Run All`). La fase 3 genera `data/processed/manifest_*.csv`; la fase 4 guarda los modelos en `models/saved/` (`best_quality_ml.pkl`, `cnn_quality.keras`).
+   Otros conjuntos públicos (opcional) van en `data/public/<nombre>/`.
+2. **Preparar las imágenes** (se reanuda si se interrumpe):
+   ```bash
+   pip install -r requirements-clean.txt
+   python scripts/get_unknown_fruits.py     # frutas ajenas, para aprender a rechazarlas
+   python scripts/clean_images.py           # deja solo la fruta: sin mano ni fondo
+   ```
+   Revisar las hojas de `data/clean/review/` antes de seguir.
+   Después, **entrenamiento.** Ejecutar en orden los notebooks de las fases 2 a 5 (`Run All`). La fase 3 genera `data/processed/manifest_*.csv`; la fase 4 guarda los modelos en `models/saved/` (`best_quality_ml.pkl`, `cnn_quality.keras`).
 3. **Pruebas automáticas** (no requieren los datos): `python -m pytest -q`.
 4. **Aplicación:** `streamlit run src/app/app.py` (requiere los modelos del paso 2).
 5. **Clasificar una carpeta:** `python scripts/predict.py CARPETA --out resultados.csv`.
