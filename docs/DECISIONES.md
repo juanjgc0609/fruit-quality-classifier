@@ -13,12 +13,24 @@
 | Decisión | Temperatura y umbral ajustados en validación; abstención; regla de mínimo costo como aviso | Notebook 5 y aplicación |
 | Tamaño | Terciles globales y por fruta sobre train; centímetros solo con medidas de referencia | Notebooks 3 y 5 |
 
+## Alternativas implementadas como comparación
+
+Se miden en validación y no cambian el modelo elegido: red multitarea, ajuste fino de
+MobileNetV2, fruta en *one-hot* y un modelo por fruta, pesos por celda, *gray world*,
+nitidez igualada, CV anidada (notebook 4) y U2-Net frente a Otsu si se instala `rembg`
+(notebook 3). La aplicación ofrece varias frutas por foto, video (`src/app/live.py`),
+medida en centímetros con una moneda y etiquetado ciego (`src/app/label.py`).
+
 ## Alternativas no implementadas
 
 | Alternativa | Razón |
 |---|---|
-| Segmentación con redes (U2-Net) o detector (YOLO) | Dependencia pesada; el fondo de los datos es simple. Revisar si la segmentación falla en fotos reales |
-| Red multitarea o un modelo por fruta | Divide los datos; la fruta se reconoce con un modelo aparte |
-| Ajuste fino de una red preentrenada | El alcance es un modelo propio; la red congelada queda como referencia |
-| Video en vivo | No cambia la evaluación del modelo |
-| Corrección de perspectiva o marcador de referencia automático | Requiere un montaje de captura que no existe en los datos |
+| Detector entrenado (YOLO) | Requiere cajas anotadas que no existen en los datos |
+| Marcador de referencia impreso (ArUco) | Requiere un montaje de captura que no existe en los datos |
+
+## Sin validar con fotos reales
+
+La separación de varias frutas, la detección de la moneda y la corrección de perspectiva
+solo se han probado con imágenes sintéticas. El umbral de píxel de los grupos tampoco se
+ha calibrado con los datos reales. El rechazo de frutas desconocidas no rechazó ninguna de
+las 8 imágenes de ruido de la prueba sintética.

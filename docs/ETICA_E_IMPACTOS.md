@@ -16,7 +16,7 @@ Marco de referencia: *ACM Code of Ethics and Professional Conduct* (2018), princ
 | Datos de terceros: dataset de Kaggle con estructura FruitNet (Meshram y Patil, 2022) | ACM 1.5 | Cita del dataset y de las librerías; el dataset no se redistribuye | Aplicada: `README.md`, `data/README.md`, informe |
 | Metadatos EXIF con ubicación en fotos propias | ACM 1.6; Ley 1581 | Se regraba solo el contenido de píxeles y se audita que no quede GPS | Implementada: `src/data/privacy.py` con pruebas; falta ejecutarla sobre `data/raw` y registrar el conteo |
 | Personas o puestos identificables en fotos propias, consentimiento | ACM 1.6; Ley 1581 | Fotografiar una fruta aislada sobre fondo simple, pedir permiso verbal al vendedor, descartar fotos con personas | Protocolo (sin registro de consentimientos en el repositorio) |
-| Privacidad de quien use la aplicación | ACM 1.6 | La imagen se procesa en memoria y no se guarda ni se envía a terceros | Aplicada: `src/app/app.py` (no escribe en disco) |
+| Privacidad de quien use la aplicación | ACM 1.6 | La imagen se procesa en memoria y no se guarda ni se envía a terceros; solo se registran las correcciones (sin imagen) | Aplicada: `src/app/app.py` (`log_correction`) |
 | Opacidad del modelo | ACM 1.3 | La aplicación muestra probabilidades por clase y la caja de la fruta detectada; Grad-CAM queda como mejora | Aplicada (probabilidades) / trabajo futuro (Grad-CAM) |
 
 ## 2. Matriz de impactos y mitigaciones

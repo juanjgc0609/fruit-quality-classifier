@@ -21,7 +21,7 @@ Requiere `models/saved/best_quality_ml.pkl`, `data/processed/size_thresholds.jso
 
 ## Funcionamiento
 
-- **Entrada:** subir imagen (jpg, png) o tomar una foto con la cámara web.
+- **Entrada:** subir imagen (jpg, png y, con `pillow-heif`, HEIC) o tomar una foto con la cámara web.
 - **Salida:** calidad (Premium, Estándar, Descarte o *No seguro*), confianza, tamaño y probabilidades por clase.
 - **Umbral de confianza:** 0,60 por defecto (`LOW_CONFIDENCE_THRESHOLD`), ajustable en la barra lateral.
 - **Privacidad:** la imagen se procesa en memoria; la aplicación no guarda imágenes.
@@ -44,5 +44,5 @@ Medida con `scripts/benchmark_inference.py` en un contenedor con CPU Xeon a 2,1 
 - El tamaño es la **fracción del encuadre** que ocupa la fruta (diámetro equivalente / diagonal), no un diámetro físico: no hay referencia de escala.
 - Los umbrales de tamaño son terciles del train, así que las tres clases quedan balanceadas por construcción.
 - Con fondo claro y uniforme la segmentación por defecto puede devolver la imagen completa (hay una opción corregida; ver `docs/AUDITORIA_Y_CORRECCIONES.md`).
-- Una sola fruta por imagen. No hay detección de múltiples frutas en la interfaz.
+- La separación de varias frutas usa umbralización y *watershed*; solo se ha probado con imágenes sintéticas y falla con fondos con textura.
 - Entrenado con FruitNet (seis especies) y un conjunto propio; no generaliza a otras especies ni variedades.
