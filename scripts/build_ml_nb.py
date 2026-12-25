@@ -354,6 +354,68 @@ else:
     print("PENDIENTE: no hay fotos fuera de catálogo en data/external_unknown/.")
 json.dump(FRUIT, open(MODELS_DIR / "fruit_config.json", "w"), indent=1)''')
 
+nb.md(r"""## 7.3 Decisiones adicionales, comparadas en validación
+Ninguna usa el test ni cambia el modelo ya elegido; muestran qué se habría ganado.
+1. **La fruta en el modelo de calidad**: modelo global, global con la fruta en *one-hot*
+   y un modelo por fruta.
+2. **Pesos por celda fruta × calidad**, en lugar de solo por clase.
+3. **Nitidez y color**: si el modelo acierta por la nitidez, igualarla en todas las fotos
+   debe bajar el F1; *gray world* quita la dominante de color de la luz.
+4. **CV anidada agrupada** con 3 semillas: estimación del procedimiento completo de
+   búsqueda, sin el optimismo de reportar el mejor punto de la rejilla. La búsqueda interna prueba 6
+   combinaciones al azar de la rejilla para que el costo sea asumible.""")
+nb.code(r'''fr_tr = m_tr.loc[base, 'fruit'].values; fr_va = m_va['fruit'].values
+fruits = sorted(set(fr_tr))
+onehot = lambda f: np.stack([(f == x) for x in fruits], 1).astype(np.float32)
+f1m_va = lambda p: f1_score(yva, p, average='macro')
+
+rows = [{'variante': 'global (referencia)', 'F1 val': f1m_va(quick_model().fit(Xb, yb, sample_weight=wb).predict(Xva))}]
+m1 = quick_model().fit(np.hstack([Xb, onehot(fr_tr)]), yb, sample_weight=wb)
+rows.append({'variante': 'global + fruta one-hot', 'F1 val': f1m_va(m1.predict(np.hstack([Xva, onehot(fr_va)])))})
+per = np.full(len(yva), -1)
+for f in fruits:
+    a, b = fr_tr == f, fr_va == f
+    classes = np.unique(yb[a])
+    if not b.any(): continue
+    if len(classes) == 1: per[b] = classes[0]; continue
+    enc = np.searchsorted(classes, yb[a])
+    est = quick_model().fit(Xb[a], enc, sample_weight=compute_sample_weight('balanced', enc))
+    per[b] = classes[est.predict(Xva[b]).astype(int)]
+rows.append({'variante': 'un modelo por fruta', 'F1 val': f1m_va(per)})
+cell_f = np.array([f'{f}|{c}' for f, c in zip(fr_tr, yb)])
+rows.append({'variante': 'pesos por celda fruta×calidad',
+             'F1 val': f1m_va(quick_model().fit(Xb, yb, sample_weight=compute_sample_weight('balanced', cell_f)).predict(Xva))})
+
+def gray_world(im):
+    mean = im.reshape(-1, 3).mean(0)
+    return np.clip(im * (mean.mean() / np.maximum(mean, 1)), 0, 255).astype(np.uint8)
+
+def same_sharpness(im):
+    small = cv2.resize(im, (64, 64), interpolation=cv2.INTER_AREA)
+    return cv2.resize(small, (im.shape[1], im.shape[0]))
+
+for name, fn in [('gray world', gray_world), ('nitidez igualada', same_sharpness)]:
+    feats = lambda m: np.vstack([extract_features(fn(load_image_rgb(p)), KIND, VIEW) for p in m['abs_path']])
+    est = quick_model().fit(feats(m_tr[base]), yb, sample_weight=wb)
+    rows.append({'variante': name, 'F1 val': f1m_va(est.predict(feats(m_va)))})
+extra_tab = pd.DataFrame(rows); print(extra_tab.round(4).to_string(index=False))
+extra_tab.to_csv(MODELS_DIR / "design_variants_val.csv", index=False)''')
+
+nb.code(r'''from sklearn.model_selection import RandomizedSearchCV
+nested = []
+for seed in ([SEED] if SMOKE else [SEED, SEED + 1, SEED + 2]):
+    outer = StratifiedGroupKFold(3 if SMOKE else 5, shuffle=True, random_state=seed)
+    for a, b in outer.split(Xb, yb, gb):
+        n_iter = min(6, int(np.prod([len(v) for v in XGB_GRID.values()])))
+        search = RandomizedSearchCV(clone(xg_c.estimator), XGB_GRID, n_iter=n_iter, random_state=seed,
+                                    scoring='f1_macro', n_jobs=1,
+                              cv=StratifiedGroupKFold(3, shuffle=True, random_state=seed))
+        search.fit(Xb[a], yb[a], groups=gb[a], sample_weight=wb[a])
+        nested.append({'semilla': seed, 'F1': f1_score(yb[b], search.predict(Xb[b]), average='macro')})
+nested = pd.DataFrame(nested)
+print(f"XGBoost, CV anidada agrupada: {nested.F1.mean():.4f} ± {nested.F1.std():.4f} ({len(nested)} pliegues)")
+nested.to_csv(MODELS_DIR / "nested_cv.csv", index=False)''')
+
 nb.md(r"""## 8. Evaluación final en test (una sola vez)
 A partir de aquí no se vuelve a elegir nada. Se guardan las probabilidades de val y
 test para que la Fase 5 evalúe sin reentrenar.""")

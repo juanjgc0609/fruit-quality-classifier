@@ -34,6 +34,7 @@ recolección propia (`data/raw`), escaneando carpetas.
 M("## 0. Configuración del entorno")
 C(BOOT + r"""import random, math
 import numpy as np, pandas as pd, cv2
+from src.data.io import imread
 import matplotlib.pyplot as plt, seaborn as sns
 from scipy.stats import ks_2samp, kruskal, mannwhitneyu
 from skimage.feature import local_binary_pattern
@@ -122,7 +123,7 @@ C("""def grid(sub, title, fname, color='black', n=12, ncols=4):
     fig,axes=plt.subplots(nrows,ncols,figsize=(ncols*2.4,nrows*2.4)); axes=np.array(axes).reshape(-1)
     fig.suptitle(title, fontsize=11, fontweight='bold', color=color)
     for ax,(_,r) in zip(axes, sub.iterrows()):
-        im=cv2.imread(r['path']); ax.axis('off')
+        im=imread(r['path']); ax.axis('off')
         if im is not None:
             ax.imshow(cv2.cvtColor(cv2.resize(im,(150,150)),cv2.COLOR_BGR2RGB)); ax.set_title(r['fruit'],fontsize=7)
     for ax in axes[len(sub):]: ax.axis('off')
@@ -133,7 +134,7 @@ fig,axes=plt.subplots(3,5,figsize=(12,7.5))
 for r,q in enumerate(QUALITY_CLASSES):
     s=df[df.quality==q].sample(5,random_state=SEED)
     for c,(_,row) in enumerate(s.iterrows()):
-        im=cv2.imread(row['path']); axes[r,c].axis('off')
+        im=imread(row['path']); axes[r,c].axis('off')
         if im is not None: axes[r,c].imshow(cv2.cvtColor(cv2.resize(im,(128,128)),cv2.COLOR_BGR2RGB))
     axes[r,0].set_title(q, loc='left', color=QPAL[q], fontweight='bold')
 fig.suptitle("Taxonomía propuesta — 3 clases (Estándar = Regular real)", fontweight='bold')
@@ -146,7 +147,7 @@ Lo demostramos con boxplots, KDE y el test de **Kolmogórov–Smirnov**.""")
 C("""def dims(paths):
     out=[]
     for p in paths:
-        im=cv2.imread(p)
+        im=imread(p)
         if im is not None:
             h,w=im.shape[:2]; out.append((w,h,w/h))
     return np.array(out)
@@ -188,7 +189,7 @@ plt.tight_layout(); plt.savefig(FIGURES_DIR/"fase2_discordancia_ks.pdf", bbox_in
 # 4. Visual properties
 M("## 4. Propiedades visuales y resolución por clase")
 C("""def vstats(path):
-    im=cv2.imread(path)
+    im=imread(path)
     if im is None: return None
     g=cv2.cvtColor(im,cv2.COLOR_BGR2GRAY); s=cv2.cvtColor(im,cv2.COLOR_BGR2HSV)[:,:,1]
     h,w=im.shape[:2]
@@ -220,7 +221,7 @@ Características de color (HSV-H,S) + textura (**LBP**), proyección **PCA**/**t
 y cuantificación con **Jensen–Shannon** y **Bhattacharyya**.""")
 C("""NB=32; R=3; P=8*R
 def feat(path):
-    im=cv2.imread(path)
+    im=imread(path)
     if im is None: return None
     im=cv2.resize(im,(128,128)); hsv=cv2.cvtColor(im,cv2.COLOR_BGR2HSV)
     hh=cv2.calcHist([hsv],[0],None,[NB],[0,180]).flatten(); hh/=hh.sum()+1e-8
@@ -261,7 +262,7 @@ JSD_MIXED, BHATT_MIXED = jsd(pm,pr), bhatt(pm,pr)""")
 # 6. RGB
 M("## 6. Espacio de color RGB — histograma promedio por clase")
 C("""def rgb_hist(path,nb=64):
-    im=cv2.imread(path)
+    im=imread(path)
     if im is None: return None
     im=cv2.cvtColor(im,cv2.COLOR_BGR2RGB); hs=[]
     for ch in range(3):

@@ -63,7 +63,7 @@ SUMMARY['privacy'] = {'fotos_propias': len(own_paths), 'con_gps': len(with_gps)}
 if with_gps:
     clean_dir = RAW_DIR.parent / "raw_clean"
     n = privacy.sanitize_folder(RAW_DIR, clean_dir)
-    left = sum(1 for p in clean_dir.rglob('*.jpg') if privacy.has_gps(p))
+    left = sum(1 for p in clean_dir.rglob('*') if p.suffix.lower() in ('.jpg', '.jpeg', '.png', '.webp') and privacy.has_gps(p))
     print(f"Copia limpia en {clean_dir}: {n} archivos | con GPS tras limpiar: {left}")
     assert left == 0
     SUMMARY['privacy']['con_gps_tras_limpiar'] = left
@@ -82,6 +82,32 @@ if len(dropped):
     print(pd.crosstab(dropped['motivo'], dropped['source']))
 SUMMARY['audit'] = {'usable': int(len(usable)), 'excluded': {k: int(v) for k, v in dropped['motivo'].value_counts().items()}}
 raw = usable''')
+
+nb.md(r"""### 1.3 Procedencia, forma de adquisición e identidad
+Tres comprobaciones sobre los nombres de archivo, antes de submuestrear:
+1. **Procedencia**: los nombres del conjunto público *Fruits fresh and rotten* que aparecen
+   en `data/raw` pasan a la fuente `terceros`. No son fotos del equipo y deben citarse.
+2. **Adquisición frente a calidad**: si cada clase se obtuvo de una forma distinta
+   (capturas de pantalla, fotos numeradas, ráfagas), el modelo puede acertar reconociendo
+   la forma y no la fruta. Ninguna técnica de entrenamiento lo corrige; se corrige con datos.
+3. **Identidad**: los grupos se calculan sobre todas las imágenes, para que el tope no
+   rompa las ráfagas.""")
+nb.code(r'''from src.data.identity import capture_family
+raw = prep.relabel_third_party(raw)
+raw['family'] = raw['abs_path'].map(capture_family)
+print(pd.crosstab(raw['source'], raw['quality']).reindex(columns=QUALITY_CLASSES))
+own = raw[raw['source'] == 'propio']
+if len(own):
+    fam = pd.crosstab(own['family'], own['quality']).reindex(columns=QUALITY_CLASSES, fill_value=0)
+    print("\n[propio] forma de adquisición × calidad\n", fam)
+    V_fam = float(np.sqrt(chi2_contingency(fam)[0] / (fam.values.sum() * max(min(fam.shape) - 1, 1)))) if min(fam.shape) > 1 else float('nan')
+    print(f"V de Cramér = {V_fam:.3f}")
+    SUMMARY['family_quality'] = {'table': fam.to_dict(), 'cramers_v': V_fam}
+    if V_fam > 0.3:
+        print("ADVERTENCIA GRAVE: en las fotos propias la forma de adquisición predice la calidad. "
+              "Las métricas sobre esta fuente no demuestran que el modelo evalúe la fruta.")
+SUMMARY['third_party'] = int((raw['source'] == 'terceros').sum())
+raw['group_id'] = prep.group_images(raw)''')
 
 nb.md(r"""## 2. Balanceo por tope
 Dos topes: (a) por **fruta × calidad × fuente** para que ninguna fuente aporte casi
@@ -132,7 +158,6 @@ moderado. La partición se hace **por grupo**. Una parte de los grupos formados 
 fotos propias se aparta como **prueba externa**, que ningún modelo ve.""")
 nb.code(r'''from src.config import OWN_EXTERNAL_RATIO
 capped = capped.copy()
-capped['group_id'] = prep.group_images(capped)
 print(f"{len(capped)} imágenes -> {capped['group_id'].nunique()} grupos")
 sizes = capped.groupby('group_id').size()
 print(f"Tamaño de grupo: mediana {sizes.median():.0f}, máximo {sizes.max()}, "
@@ -148,6 +173,7 @@ split_df = prep.grouped_split(capped, OWN_EXTERNAL_RATIO)
 print(pd.crosstab(split_df['quality'], split_df['split']).reindex(QUALITY_CLASSES))
 span = split_df.groupby('group_id')['split'].nunique()
 assert (span > 1).sum() == 0
+split_df = prep.drop_augmented_outside_train(split_df)
 print("\nGrupos que cruzan más de una partición: 0")''')
 
 nb.md(r"""### 3.0 Sensibilidad de los grupos y revisión visual
@@ -251,6 +277,24 @@ SUMMARY['size_robustness'] = {'median_rel_change_pct': float(100*np.median(rel))
                               'class_change_pct': float(100*np.mean(changed))}''')
 
 nb.md("### 4.4 Ejemplos de segmentación")
+nb.md(r"""### Segmentación clásica frente a U²-Net (opcional)
+Si está instalado `rembg`, se mide el solapamiento (IoU) con la máscara de Otsu. Un IoU
+bajo señala fotos donde el fondo confunde a la segmentación clásica y, con ello, el tamaño.""")
+nb.code(r'''try:
+    from rembg import remove
+except ImportError:
+    remove = None
+    print("PENDIENTE (opcional): pip install rembg para comparar con U²-Net.")
+if remove is not None:
+    ious = []
+    for p in df[df['source'] != 'mixed_seg']['abs_path'].sample(min(60, len(df)), random_state=SEED):
+        im = load_image_rgb(p)
+        a = segment_fruit(im, fix_polarity=SEGMENT_FIX_POLARITY).mask > 0
+        b = remove(im, only_mask=True) > 127
+        ious.append((a & b).sum() / max((a | b).sum(), 1))
+    print(f"IoU Otsu vs U²-Net: mediana {np.median(ious):.3f} | fracción con IoU<0,7: {np.mean(np.array(ious) < 0.7):.3f}")
+    SUMMARY['rembg_iou_median'] = float(np.median(ious))''')
+
 nb.code(r'''samples = df[df['source'] != 'mixed_seg'].sample(3, random_state=7)
 fig, axes = plt.subplots(3, 2, figsize=(8, 11))
 for i, (_, row) in enumerate(samples.iterrows()):

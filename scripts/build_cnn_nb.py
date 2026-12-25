@@ -165,6 +165,47 @@ except Exception as e:
     print("PENDIENTE: no se pudo ejecutar la comparación con transfer learning:", repr(e))
 json.dump(TL, open(MODELS_DIR / "transfer_val.json", "w"))''')
 
+nb.md(r"""### 3.3 Ajuste fino y red multitarea (validación)
+(a) MobileNetV2 descongelando sus últimas 30 capas con tasa 1e-5 (la normalización por
+lotes queda congelada). (b) La CNN propia con un tronco compartido y tres salidas:
+calidad, fruta y tamaño.""")
+nb.code(r'''VARIANTS = {}
+if TL is not None:
+    base_net.trainable = True
+    for layer in base_net.layers[:-30]: layer.trainable = False
+    for layer in base_net.layers[-30:]:
+        if isinstance(layer, layers.BatchNormalization): layer.trainable = False
+    tl.compile(optimizer=tf.keras.optimizers.Adam(1e-5), loss='sparse_categorical_crossentropy', metrics=['accuracy'])
+    tl.fit(Xtr[mask], ytr[mask], validation_data=(Xva, yva), epochs=MAX_EPOCHS, batch_size=32, class_weight=cw,
+           callbacks=[callbacks.EarlyStopping(monitor='val_loss', patience=4, restore_best_weights=True)], verbose=2)
+    VARIANTS['MobileNetV2 con ajuste fino'] = float(f1_score(yva, tl.predict(Xva, verbose=0).argmax(1), average='macro'))
+
+from src.config import SIZE_CLASSES
+fruits = sorted(set(m_tr['fruit']))
+def heads(m, y):
+    fr = np.array([fruits.index(f) if f in fruits else 0 for f in m['fruit']])
+    sz = np.array([SIZE_CLASSES.index(s) for s in m['size']])
+    return {'calidad': y, 'fruta': fr, 'tamano': sz}
+tf.keras.utils.set_random_seed(SEED)
+full = build_cnn()
+inp = layers.Input((*CNN_IMG_SIZE, 3)); h = inp
+for layer in full.layers[:-1]:
+    h = layer(h)
+outs = {'calidad': layers.Dense(len(QUALITY_CLASSES), activation='softmax', name='calidad')(h),
+        'fruta': layers.Dense(len(fruits), activation='softmax', name='fruta')(h),
+        'tamano': layers.Dense(len(SIZE_CLASSES), activation='softmax', name='tamano')(h)}
+multi = models.Model(inp, outs)
+multi.compile(optimizer=tf.keras.optimizers.Adam(1e-3), loss={k: 'sparse_categorical_crossentropy' for k in outs},
+              loss_weights={'calidad': 1.0, 'fruta': 0.3, 'tamano': 0.3})
+multi.fit(Xtr[mask], heads(m_tr[mask], ytr[mask]), validation_data=(Xva, heads(m_va, yva)), epochs=MAX_EPOCHS,
+          batch_size=32, callbacks=[callbacks.EarlyStopping(monitor='val_loss', patience=6, restore_best_weights=True)], verbose=2)
+pm = multi.predict(Xva, verbose=0)
+VARIANTS['CNN multitarea (calidad)'] = float(f1_score(yva, pm['calidad'].argmax(1), average='macro'))
+VARIANTS['CNN multitarea (fruta, exactitud)'] = float(np.mean(pm['fruta'].argmax(1) == heads(m_va, yva)['fruta']))
+VARIANTS['CNN multitarea (tamaño, exactitud)'] = float(np.mean(pm['tamano'].argmax(1) == heads(m_va, yva)['tamano']))
+for k, v in VARIANTS.items(): print(f"{k:36s}: {v:.4f}")
+json.dump(VARIANTS, open(MODELS_DIR / "cnn_extra_val.json", "w"), indent=1, ensure_ascii=False)''')
+
 nb.md("## 4. Curvas de aprendizaje y diagnóstico de sobreajuste (variante elegida)")
 nb.code(r'''rr = runs[best_tag]; k = int(np.argmin([r[4] for r in rr]))      # semilla con menor val_loss
 model, hist, secs, f1v, vloss = rr[k]

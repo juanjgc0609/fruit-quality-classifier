@@ -42,6 +42,7 @@ import xgboost as xgb
 from src.config import (QUALITY_CLASSES, SIZE_CLASSES, MODELS_DIR, FIGURES_DIR, PROCESSED_DIR,
                         ANNOTATIONS_DIR, TARGETS, COST_MATRIX, SEED, SEGMENT_FIX_POLARITY)
 from src.data.preprocessing import load_manifest, load_size_thresholds
+from src.data.identity import capture_family
 from src.data.paths import load_image_rgb
 from src.features.extract import build_feature_matrix
 from src.models import calibration as cal
@@ -216,6 +217,27 @@ print(f"Descarte aceptado como Premium: {int(np.sum(desc & (pb==0)))} sin absten
 R['abstention'] = {'threshold': float(thr), 'coverage': cov, 'accuracy_accepted': acc_acc,
                    'desc_as_premium_without': int(np.sum(desc & (pb == 0))), 'desc_as_premium_with': bad_acc}''')
 
+nb.md(r"""### 5.1 Abstención tal como la aplica la aplicación
+La aplicación no se abstiene solo por confianza: también cuando no hay fruta, cuando no
+reconoce la fruta o cuando los dos modelos discrepan. Se mide esa regla completa en test.""")
+nb.code(r'''from src.app.inference import analyze, load_bundle, ML_NAME, CNN_NAME, UNSURE
+from src.data.paths import load_image_rgb
+app_b = load_bundle()
+app_name = CNN_NAME if BEST == 'CNN' and app_b.cnn is not None else ML_NAME
+T_app, thr_app = app_b.calib[app_name]
+idx = np.arange(len(te)) if not SMOKE else np.arange(min(len(te), 60))
+out = [analyze(load_image_rgb(te['path'].iloc[i]), app_name, app_b.ml, app_b.cnn, app_b.thresholds,
+               min_confidence=thr_app, temperature=T_app, compare=app_b.cnn is not None, **app_b.options()) for i in idx]
+acc_mask = np.array([a.quality != UNSURE for a in out])
+dec = np.array([QUALITY_CLASSES.index(a.top_class) for a in out]); yt = y[idx]
+app_rule = {'model': app_name, 'n': int(len(idx)), 'coverage': float(acc_mask.mean()),
+            'accuracy_accepted': float(np.mean(dec[acc_mask] == yt[acc_mask])) if acc_mask.any() else float('nan'),
+            'desc_as_premium': int(np.sum(acc_mask & (yt == 2) & (dec == 0))),
+            'por_no_fruta': int(sum(a.no_fruit for a in out)), 'por_fruta_no_reconocida': int(sum(a.fruit_unknown for a in out)),
+            'por_desacuerdo': int(sum(a.disagreement for a in out))}
+for k, v in app_rule.items(): print(f"{k:24s}: {v}")
+R['abstention_app'] = app_rule''')
+
 nb.md(r"""## 6. Sobreajuste
 Se compara entrenamiento, validación y test. El F1 de entrenamiento se obtiene con los
 modelos guardados sobre las características/imágenes de train (los recortes de Mixed
@@ -243,7 +265,8 @@ nb.md(r"""## 7. Generalización entre fuentes y frutas (*domain shift*)
 ### 7.1 Desempeño por fuente y por clase
 Las celdas pequeñas se marcan: con pocos casos, el recall no es concluyente.""")
 nb.code(r'''rows = []
-for src in ['kaggle', 'propio']:
+SOURCES = sorted(set(te['source']) - {'mixed_seg'})
+for src in SOURCES:
     m = (te['source'] == src).values
     for cls_i, cls in enumerate(QUALITY_CLASSES):
         mm = m & (y == cls_i)
@@ -254,16 +277,22 @@ for src in ['kaggle', 'propio']:
 by_sc = pd.DataFrame(rows); by_sc['aviso'] = np.where(by_sc['n'] < 30, 'n<30: no concluyente', '')
 print(by_sc.round(3).to_string(index=False))
 rows = []
-for src in ['kaggle', 'propio']:
+for src in SOURCES:
     m = (te['source'] == src).values
     rows.append({'fuente': src, 'n': int(m.sum()), **{f'F1 {k}': f1m(y[m], pred[k][m]) for k in P}, **{f'acc {k}': acc(y[m], pred[k][m]) for k in P}})
 by_src = pd.DataFrame(rows).set_index('fuente'); print("\n", by_src.round(3).to_string())
-R['by_source'] = by_src.reset_index().to_dict('records'); R['by_source_class'] = by_sc.to_dict('records')''')
+R['by_source'] = by_src.reset_index().to_dict('records'); R['by_source_class'] = by_sc.to_dict('records')
+
+# Forma de adquisición: si el acierto depende de ella, el modelo aprendió cómo se tomó la foto.
+fam = te['path'].map(capture_family)
+rows = [{'familia': f, 'n': int((fam == f).sum()), **{f'n {c}': int(((fam == f).values & (y == i)).sum()) for i, c in enumerate(QUALITY_CLASSES)},
+         **{f'acc {k}': float(np.mean(pred[k][(fam == f).values] == y[(fam == f).values])) for k in P}} for f in sorted(set(fam))]
+by_fam = pd.DataFrame(rows); print("\n", by_fam.round(3).to_string(index=False))
+R['by_family'] = by_fam.to_dict('records')''')
 
 nb.md(r"""### 7.2 Experimento *leave-one-source-out*
 Se entrena con **una** fuente y se evalúa en la otra (val+test de la fuente que no se
-vio). Si el desempeño cae, el modelo aprendió rasgos de la fuente y no solo la calidad.
-Incluye la variante con pesos que equilibran la fuente.""")
+vio). Si el desempeño cae, el modelo aprendió rasgos de la fuente y no solo la calidad.""")
 nb.code(r'''mtr = load_manifest('train'); mva = load_manifest('val'); mte = load_manifest('test')
 Xte_f, yte_f, kte = build_feature_matrix(mte, 'test', return_keep=True, kind=KIND, view=VIEW)
 Xtr_f, ytr_f, ktr = build_feature_matrix(mtr, 'train', return_keep=True, kind=KIND, view=VIEW)
@@ -272,7 +301,7 @@ mtr, mva, mte = mtr[ktr].reset_index(drop=True), mva[kva].reset_index(drop=True)
 proto = joblib.load(MODELS_DIR / "xgboost.pkl")
 par = {k: v for k, v in proto.get_params().items() if v is not None}
 
-def fit_source(src, weighted_by_source=False):
+def fit_source(src):
     m = (mtr['source'] == src).values
     w = compute_sample_weight('balanced', ytr_f[m])
     return clone(proto).set_params(**par).fit(Xtr_f[m], ytr_f[m], sample_weight=w)
