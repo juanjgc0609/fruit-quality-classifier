@@ -28,16 +28,17 @@ unzip fruit-quality-classification.zip -d data/external/
 
 | Familia de nombre | Imágenes | Clases | Qué es |
 |---|---|---|---|
-| `<fruta>_NNN_NNN` | 2924 | Estándar 2244, Descarte 680 | Varias tomas de una misma fruta |
-| `Captura de pantalla 2026-06-...` | 1765 | Estándar | Recortes de capturas de pantalla; origen sin documentar |
-| `foto_N` | 1131 | Premium 1127, Descarte 4 | Origen sin documentar |
+| `<fruta>_NNN_NNN` | 2924 | Estándar 2244, Descarte 680 | Los `.jpg` revisados son recortes pequeños (hasta 20×20 px) de origen sin documentar; los `.jpeg` revisados son fotos de teléfono |
+| `r*_N_100` | ver `terceros` | Estándar | Imágenes de 100×100 con el formato de nombre de *Fruits-360* (Oltean, <https://github.com/fruits-360>, licencia del repositorio del autor) |
+| `Captura de pantalla 2026-06-...` | 1765 | Estándar | Recortes ampliados de capturas de pantalla (fruta sobre césped); origen sin documentar |
+| `foto_N` | 1131 | Premium 1127, Descarte 4 | En las 5 Premium revisadas la fruta está sostenida con la mano |
 | `..._aug_N` | 355 | Estándar 176, Descarte 179 | Copias aumentadas; origen sin documentar |
 | `rotated_by_15_Screen Shot 2018-...` | 120 | Descarte | Conjunto público *Fruits fresh and rotten for classification* (sriramr, Kaggle) |
 | WhatsApp y otros | 564 | Las tres | Origen sin documentar |
 
 Consecuencias, que el código aplica o reporta:
 
-1. Las imágenes del conjunto público pasan a la fuente `terceros`: se citan (<https://www.kaggle.com/datasets/sriramr/fruits-fresh-and-rotten-for-classification>) y no entran a la prueba externa.
+1. Las imágenes de conjuntos públicos (incluido *Fruits-360*) pasan a la fuente `terceros`: se citan (<https://www.kaggle.com/datasets/sriramr/fruits-fresh-and-rotten-for-classification>) y no entran a la prueba externa.
 2. Las copias aumentadas solo se usan para entrenar.
 3. La forma de adquisición está confundida con la calidad. El acierto sobre estas fotos no demuestra por sí solo que el modelo evalúe la fruta; ver la tabla familia por calidad de la fase 3 y la exactitud por familia de la fase 5. La corrección es fotografiar las tres clases con el mismo protocolo.
 

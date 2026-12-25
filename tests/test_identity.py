@@ -41,3 +41,10 @@ def test_non_ascii_paths(tmp_path):
     path = tmp_path / "Estándar año.png"
     imwrite(path, np.zeros((8, 8, 3), np.uint8))
     assert imread(path).shape == (8, 8, 3)
+
+
+def test_fruits360_is_third_party_and_one_series():
+    assert is_third_party("r1_48_100.jpg") and is_third_party("32_100.jpg")
+    assert identity_key("r1_48_100.jpg") == identity_key("r1_38_100.jpg")
+    assert identity_key("4545 (1).jpg") == identity_key("4545 (18).jpg")
+    assert not is_third_party("banana_031_006.jpg")

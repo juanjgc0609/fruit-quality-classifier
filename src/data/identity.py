@@ -20,6 +20,9 @@ _AUG_PREFIX = re.compile(r"^(?:(?:rotated_by_\d+|saltandpepper|translation|verti
 _AUG_SUFFIX = re.compile(r"_aug_?\d+$", re.I)
 _OBJECT_SHOT = re.compile(r"^([A-Za-zñÑ]+)_(\d{3})_(\d{3})$")
 _CAPTURE_CROP = re.compile(r"^((?:Captura de pantalla|Screen Shot) .+?)_\d{1,3}$", re.I)
+# Nombres del conjunto público Fruits-360: imagen_100 y r*_imagen_100.
+_FRUITS360 = re.compile(r"^(r\d?_)?\d+_100$", re.I)
+_NUMBERED_COPY = re.compile(r"^(\d{3,}) \(\d+\)$")
 
 
 def is_augmented(name) -> bool:
@@ -31,6 +34,12 @@ def identity_key(name) -> str:
     """Clave compartida por los archivos que provienen de la misma fruta o foto."""
     stem = Path(str(name)).stem
     base = _AUG_SUFFIX.sub("", _AUG_PREFIX.sub("", stem))
+    turn = _FRUITS360.match(base)
+    if turn:                              # cuadros de una misma fruta girando
+        return f"fruits360:{(turn.group(1) or '').lower()}"
+    series = _NUMBERED_COPY.match(base)
+    if series:
+        return f"serie:{series.group(1)}"
     obj = _OBJECT_SHOT.match(base)
     if obj:
         return f"objeto:{obj.group(1).lower()}_{obj.group(2)}"
@@ -47,9 +56,10 @@ _FAMILIES = [("objeto_toma", _OBJECT_SHOT), ("captura_pantalla", _CAPTURE_CROP),
 
 
 def is_third_party(name) -> bool:
-    """Nombres del conjunto público "Fruits fresh and rotten for classification"
-    (Kaggle, sriramr), que no son fotos del equipo aunque estén en `data/raw`."""
-    return bool(_PUBLIC.search(Path(str(name)).stem))
+    """Nombres de conjuntos públicos ("Fruits fresh and rotten for classification",
+    de sriramr, y Fruits-360), que no son fotos del equipo aunque estén en `data/raw`."""
+    stem = Path(str(name)).stem
+    return bool(_PUBLIC.search(stem) or _FRUITS360.match(stem))
 
 
 def capture_family(name) -> str:
