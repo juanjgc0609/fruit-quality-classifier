@@ -18,14 +18,19 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+CLEAN_REPORT = HERE.parent / "data" / "clean" / "report.csv"
 STEPS = ["eda", "prep", "ml", "cnn", "eval", "deploy"]
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-exec", action="store_true")
+    ap.add_argument("--raw-images", action="store_true",
+                    help="usa las fotos originales, con mano y fondo, sin pasar por clean_images.py")
     ap.add_argument("--from", dest="start", choices=STEPS, default=STEPS[0])
     a = ap.parse_args()
+    if not (a.no_exec or a.raw_images or CLEAN_REPORT.exists()):
+        sys.exit("Falta data/clean/report.csv. Ejecute antes: python scripts/clean_images.py")
     env = dict(os.environ)
     if not a.no_exec:
         env["FRUIT_EXECUTE"] = "1"
