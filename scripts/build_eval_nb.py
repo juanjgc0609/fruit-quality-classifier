@@ -689,4 +689,4 @@ resultado del experimento entre fuentes y del AUC de fuente (§7); *(v)* las cau
 vistas en las galerías (§8); *(vi)* los criterios no cumplidos (§11). El informe debe
 reproducir estas cifras tal como salen de `report_numbers.json`.""")
 
-nb.write(OUT, timeout=7200)
+nb.write(OUT, timeout=43200)
