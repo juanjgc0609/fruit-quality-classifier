@@ -89,6 +89,12 @@ DAMAGE_PREMIUM_MAX: float = 2.0                      # umbral de daño (%) para 
 DAMAGE_STANDARD_MAX: float = 18.0                   # umbral de daño (%) para Estándar
 MIXED_MIN_AREA_RATIO: float = 0.01                  # área mínima de contorno (fracción)
 
+# Fotos por grupo (misma fruta o ráfaga) que entran al conjunto.
+MAX_PER_GROUP: int = 20
+# Margen entre particiones: en val, test y externa no se usan fotos tomadas a menos
+# de estos segundos de una foto de otra partición.
+PURGE_SECONDS: float = 30.0
+
 # Split estratificado por calidad.
 TRAIN_RATIO: float = 0.70
 VAL_RATIO: float = 0.15

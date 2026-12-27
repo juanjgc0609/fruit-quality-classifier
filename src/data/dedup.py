@@ -19,8 +19,10 @@ Método: componentes conexas de la unión de tres criterios:
      aumentadas), a distancia <= ROTATED_THR y con la misma confirmación;
   3. casi igualdad de píxeles, aunque el hash difiera (el ruido en un fondo liso
      cambia muchos bits): diferencia en la región de la fruta <= NEAR_PIXEL_DIFF;
-  4. ráfaga por hora de captura: misma carpeta, <= BURST_SECONDS entre tomas y
-     parecido visual moderado (<= BURST_HAMMING_THR).
+  4. ráfaga por hora de captura: misma carpeta y <= BURST_SECONDS entre tomas
+     seguidas, sin exigir parecido. En FruitNet la misma fruta cambia de pose con
+     4 s de diferencia. Puede unir dos frutas vecinas; eso cuesta variedad, pero
+     separar dos poses de una misma fruta sería fuga.
 """
 
 from __future__ import annotations
@@ -44,8 +46,7 @@ FOREGROUND_DIFF: int = 25       # distancia al color del borde para contar como 
 THUMB_SIZE: int = 32
 NEAR_PIXEL_DIFF: float = 8.0
 COARSE_DIFF: float = 6.0        # preselección barata sobre la imagen completa reducida
-BURST_SECONDS: float = 3.0
-BURST_HAMMING_THR: int = 20
+BURST_SECONDS: float = 10.0
 
 
 def _bits(img: np.ndarray, size: int) -> int:
@@ -264,8 +265,7 @@ def _link(paths, thr, rotated_thr, times, folders, pixel_diff, blocks, keys,
         order = sorted((i for i in range(n) if valid[i] and times[i] is not None),
                        key=lambda i: (str(folders[i]), times[i]))
         for i, j in zip(order, order[1:]):
-            if (folders[i] == folders[j] and times[j] - times[i] <= BURST_SECONDS
-                    and bin(int(H[i] ^ H[j])).count("1") <= BURST_HAMMING_THR):
+            if folders[i] == folders[j] and times[j] - times[i] <= BURST_SECONDS:
                 uf.union(i, j)
 
     return np.unique(uf.roots(), return_inverse=True)[1]

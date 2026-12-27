@@ -31,10 +31,11 @@ unzip fruit-quality-classification.zip -d data/external/
 
 | Familia de nombre | Imágenes | Clases | Qué es |
 |---|---|---|---|
-| `<fruta>_NNN_NNN` | 2924 | Estándar 2244, Descarte 680 | Los `.jpg` revisados son recortes pequeños (hasta 20×20 px) de origen sin documentar; los `.jpeg` revisados son fotos de teléfono |
+| `<fruta>_NNN_NNN` | 2924 | Estándar 2244, Descarte 680 | Copias giradas o volteadas de la imagen `<fruta>_NNN` (17 por imagen). Las de `.jpg` vienen de recortes pequeños de origen sin documentar; las de `.jpeg`, de fotos de teléfono |
 | `r*_N_100` | ver `terceros` | Estándar | Imágenes de 100×100 con el formato de nombre de *Fruits-360* (Oltean, <https://github.com/fruits-360>, licencia del repositorio del autor) |
-| `Captura de pantalla 2026-06-...` | 1765 | Estándar | Recortes ampliados de capturas de pantalla (fruta sobre césped); origen sin documentar |
-| `foto_N` | 1131 | Premium 1127, Descarte 4 | En las 5 Premium revisadas la fruta está sostenida con la mano |
+| `Captura de pantalla 2026-06-...` | 1765 | Estándar | Recortes ampliados de capturas de pantalla; los terminados en `_NNN` son copias giradas. Origen sin documentar |
+| `foto_N` | 1131 | Premium 1127, Descarte 4 | Cuadros de un video por carpeta: una sola fruta girando en la mano (comprobado en manzana, guayaba y naranja). Cuentan como una fruta |
+| `IMG_2023...` | 2414 | Premium 1405, Descarte 1009 | Granadas fotografiadas en 2023, antes del curso: se tratan como `terceros`; origen sin documentar |
 | `..._aug_N` | 355 | Estándar 176, Descarte 179 | Copias aumentadas; origen sin documentar |
 | `rotated_by_15_Screen Shot 2018-...` | 120 | Descarte | Conjunto público *Fruits fresh and rotten for classification* (sriramr, Kaggle) |
 | WhatsApp y otros | 564 | Las tres | Origen sin documentar |
@@ -88,8 +89,9 @@ El tamaño **no** se anota: se calcula. Se segmenta la fruta (Otsu + morfología
 
 Antes de partir se excluyen archivos inválidos, copias exactas y etiquetas contradictorias
 (`src/data/audit.py`). Luego se limita por especie, clase y fuente, y se agrupan los
-casi-duplicados, las copias giradas o volteadas y las ráfagas (`src/data/dedup.py`). La
-partición 70/15/15 se hace por grupo, estratificada por clase, con semilla 42. El 30 % de
+casi-duplicados, las copias giradas o volteadas, los cuadros de un video y las ráfagas
+(`src/data/dedup.py`), con un máximo de 20 fotos por grupo. La partición 70/15/15 se hace
+por grupo, estratificada por fruta y clase, con 30 s de margen entre particiones, con semilla 42. El 30 % de
 los grupos formados solo por fotos propias se aparta como prueba externa. Ningún grupo
 aparece en dos particiones.
 

@@ -39,6 +39,8 @@ from src.config import (
     CAP_PER_FRUIT_QUALITY,
     CAP_PER_FRUIT_QUALITY_SOURCE,
     CLEAN_REPORT,
+    MAX_PER_GROUP,
+    PURGE_SECONDS,
     STABLE_SPLIT,
     DAMAGE_PREMIUM_MAX,
     DAMAGE_STANDARD_MAX,
@@ -223,7 +225,7 @@ def stratified_split(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def grouped_split(df: pd.DataFrame, external_ratio: float = 0.0) -> pd.DataFrame:
-    """Split 70/15/15 POR GRUPO (anti-fuga) y estratificado por calidad.
+    """Split 70/15/15 POR GRUPO (anti-fuga) y estratificado por fruta y calidad.
 
     Cada `group_id` (conjunto de casi-duplicados) se asigna **entero** a una sola
     partición. La asignación se hace a nivel de GRUPO, estratificando por la clase
@@ -249,8 +251,19 @@ def grouped_split(df: pd.DataFrame, external_ratio: float = 0.0) -> pd.DataFrame
         is_own = mine_only.groupby(df["group_id"]).all()
         own_only = set(is_own[is_own].index)
 
-    for cls in df["quality"].unique():
-        gids = grp_quality[grp_quality == cls].index.to_numpy(copy=True)
+    # Estratos fruta × calidad. Un grupo sin ninguna foto original solo sirve para entrenar.
+    stratum = grp_quality
+    if "fruit" in df:
+        stratum = df.groupby("group_id")["fruit"].first() + "|" + grp_quality
+    copies_only = set()
+    if "abs_path" in df:
+        copies = df["abs_path"].map(is_augmented).groupby(df["group_id"]).all()
+        copies_only = set(copies[copies].index)
+        df.loc[df["group_id"].isin(copies_only), "split"] = "train"
+
+    for cls in stratum.unique():
+        gids = stratum[stratum == cls].index.to_numpy(copy=True)
+        gids = np.array([g for g in gids if g not in copies_only])
         rng.shuffle(gids)
         mine = [g for g in gids if g in own_only]
         external = set(mine[:int(round(len(mine) * external_ratio))])
@@ -259,6 +272,8 @@ def grouped_split(df: pd.DataFrame, external_ratio: float = 0.0) -> pd.DataFrame
         n = len(gids)
         n_test = int(round(n * TEST_RATIO))
         n_val = int(round(n * VAL_RATIO))
+        if n >= 4:                       # toda fruta y calidad se valida y se prueba
+            n_test, n_val = max(n_test, 1), max(n_val, 1)
         test_g = set(gids[:n_test])
         val_g = set(gids[n_test:n_test + n_val])
         train_g = set(gids[n_test + n_val:])
@@ -375,12 +390,49 @@ def size_thresholds_by_fruit(df: pd.DataFrame, min_n: int = 30) -> dict:
 
 def group_images(df: pd.DataFrame):
     """group_id por casi-duplicados, copias giradas y ráfagas por hora de captura."""
-    times = [capture_time(p) for p in df["abs_path"]]
-    folders = (df["source"] + "|" + df["fruit"]).tolist()
-    keys = [f"{source}|{fruit}|{identity_key(p)}"
-            for source, fruit, p in zip(df["source"], df["fruit"], df["abs_path"])]
+    times = [None if pd.isna(t) else t for t in df["captured_at"]]
+    # La calidad también separa: `banana_001` de Regular y de Bad son frutas distintas.
+    folders = (df["source"] + "|" + df["fruit"] + "|" + df["quality"]).tolist()
+    keys = [f"{folder}|{identity_key(p)}" for folder, p in zip(folders, df["abs_path"])]
     return assign_groups(df["abs_path"].tolist(), times=times, folders=folders,
                          blocks=df["fruit"].tolist(), keys=keys)
+
+
+def limit_per_group(df: pd.DataFrame, limit: int = MAX_PER_GROUP) -> pd.DataFrame:
+    """Deja como máximo `limit` fotos por grupo, primero las originales.
+
+    Doscientos cuadros de un video son una sola fruta: sin este límite ocuparían el
+    tope de su celda y dejarían fuera a otras frutas.
+    """
+    order = df.sample(frac=1, random_state=SEED)
+    order = order.assign(_aug=order["abs_path"].map(is_augmented)).sort_values("_aug", kind="stable")
+    keep = order.groupby("group_id").cumcount() < limit
+    return df.loc[sorted(order.index[keep])].reset_index(drop=True)
+
+
+def purge_neighbors(df: pd.DataFrame, seconds: float = PURGE_SECONDS) -> pd.DataFrame:
+    """Quita de val y test las fotos tomadas a menos de `seconds` de otra partición.
+
+    Los grupos cortan donde hay una pausa; si la misma fruta siguió después de la
+    pausa, sus dos mitades podrían quedar en particiones distintas. Con este margen
+    no se evalúa con ellas.
+    """
+    drop = np.zeros(len(df), bool)
+    split, time = df["split"].to_numpy(), df["captured_at"].to_numpy(dtype=float)
+    for idx in df.reset_index(drop=True).groupby(["source", "fruit", "quality"]).indices.values():
+        idx = idx[~np.isnan(time[idx])]
+        for target, others in (("test", ("train",)), ("val", ("train", "test")), ("external", ("train", "val", "test"))):
+            mine = idx[split[idx] == target]
+            ref = np.sort(time[idx[np.isin(split[idx], others) & ~drop[idx]]])
+            if not len(mine) or not len(ref):
+                continue
+            pos = np.searchsorted(ref, time[mine])
+            gap = np.minimum(np.abs(time[mine] - ref[np.clip(pos - 1, 0, len(ref) - 1)]),
+                             np.abs(time[mine] - ref[np.clip(pos, 0, len(ref) - 1)]))
+            drop[mine[gap <= seconds]] = True
+    if drop.any():
+        print("[margen] retiradas por cercanía en el tiempo:", df.loc[drop, "split"].value_counts().to_dict())
+    return df[~drop].reset_index(drop=True)
 
 
 def relabel_third_party(df: pd.DataFrame) -> pd.DataFrame:
@@ -424,11 +476,12 @@ def prepare_table(df: pd.DataFrame) -> pd.DataFrame:
     """
     df = relabel_third_party(df)
     df["family"] = df["abs_path"].map(capture_family)
+    df["captured_at"] = pd.to_numeric(df["abs_path"].map(capture_time), errors="coerce")
     df["group_id"] = group_images(df)
-    df = use_clean_images(df)
+    df = limit_per_group(use_clean_images(df))
     df = apply_cap(df, CAP_PER_FRUIT_QUALITY, CAP_PER_FRUIT_QUALITY_SOURCE)
     df = grouped_split(df, OWN_EXTERNAL_RATIO)
-    return drop_augmented_outside_train(df)
+    return purge_neighbors(drop_augmented_outside_train(df))
 
 
 def build_manifests(with_size: bool = True) -> pd.DataFrame:

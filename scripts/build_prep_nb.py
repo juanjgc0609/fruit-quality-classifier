@@ -107,7 +107,19 @@ if len(own):
         print("ADVERTENCIA GRAVE: en las fotos propias la forma de adquisición predice la calidad. "
               "Las métricas sobre esta fuente no demuestran que el modelo evalúe la fruta.")
 SUMMARY['third_party'] = int((raw['source'] == 'terceros').sum())
-raw['group_id'] = prep.group_images(raw)''')
+from src.data.audit import capture_time
+from src.data.identity import is_augmented
+from src.config import MAX_PER_GROUP, PURGE_SECONDS
+raw['captured_at'] = pd.to_numeric(raw['abs_path'].map(capture_time), errors='coerce')
+raw['group_id'] = prep.group_images(raw)
+raw = prep.use_clean_images(raw)
+per_cell = raw.groupby(['source', 'quality', 'fruit']).agg(fotos=('path', 'size'), frutas_distintas=('group_id', 'nunique'))
+print("\nFotos frente a grupos (fruta o ráfaga):"); print(per_cell.to_string())
+print(f"Copias aumentadas: {int(raw['abs_path'].map(is_augmented).sum())}")
+SUMMARY['photos_vs_groups'] = per_cell.reset_index().to_dict('records')
+before = len(raw); raw = prep.limit_per_group(raw)
+print(f"Con un máximo de {MAX_PER_GROUP} fotos por grupo: {before} -> {len(raw)}")
+photo = lambda r: r['original'] if 'original' in r else r['abs_path']''')
 
 nb.md(r"""## 2. Balanceo por tope
 Dos topes: (a) por **fruta × calidad × fuente** para que ninguna fuente aporte casi
@@ -153,8 +165,15 @@ nb.md(r"""## 3. Anti-fuga: casi-duplicados, copias giradas y ráfagas
 El dataset trae varias fotos de la misma fruta. Si una cae en train y otra en test, el
 modelo reconoce el ejemplar y la métrica sube sin que haya aprendido calidad. Se agrupan
 en una sola unidad las imágenes (a) casi idénticas (dHash, Hamming ≤ 5), (b) iguales tras
-rotarlas o voltearlas y (c) tomadas en la misma carpeta con ≤ 3 s de diferencia y parecido
-moderado. La partición se hace **por grupo**. Una parte de los grupos formados solo por
+rotarlas o voltearlas, (c) tomadas en la misma carpeta con 10 s o menos entre una y la
+siguiente, y (d) del mismo video o la misma imagen base según su nombre: los 200 cuadros
+`foto_N` de cada carpeta son **una** fruta girando en la mano. Una misma manzana cambia de
+pose en 4 s, así que (c) no exige parecido: prefiere unir dos frutas a separar dos poses.
+
+De cada grupo entran como máximo 20 fotos. La partición se hace **por grupo**, estratificada
+por fruta y calidad. Después se retiran de validación, prueba y externa las fotos tomadas a
+menos de 30 s de otra partición, por si una fruta siguió después de una pausa. Las copias
+aumentadas solo entrenan. Una parte de los grupos formados solo por
 fotos propias se aparta como **prueba externa**, que ningún modelo ve.""")
 nb.code(r'''from src.config import OWN_EXTERNAL_RATIO
 capped = capped.copy()
@@ -173,15 +192,21 @@ split_df = prep.grouped_split(capped, OWN_EXTERNAL_RATIO)
 print(pd.crosstab(split_df['quality'], split_df['split']).reindex(QUALITY_CLASSES))
 span = split_df.groupby('group_id')['split'].nunique()
 assert (span > 1).sum() == 0
-split_df = prep.drop_augmented_outside_train(split_df)
+split_df = prep.purge_neighbors(prep.drop_augmented_outside_train(split_df))
+print("\nFrutas distintas por partición:")
+print(pd.crosstab([split_df['quality'], split_df['fruit']], split_df['split'], values=split_df['group_id'], aggfunc='nunique').fillna(0).astype(int).to_string())
+few = split_df[split_df['split'].isin(['val', 'test'])].groupby(['split', 'quality'])['group_id'].nunique()
+if (few < 30).any():
+    print("ADVERTENCIA: hay clases con menos de 30 frutas distintas en validación o prueba; sus intervalos serán anchos:", few[few < 30].to_dict())
 print("\nGrupos que cruzan más de una partición: 0")''')
 
 nb.md(r"""### 3.0 Sensibilidad de los grupos y revisión visual
 Un criterio demasiado laxo une frutas distintas y deja particiones deformadas; uno
 demasiado estricto reparte ráfagas entre train y test. **Antes de seguir, mire la galería:**
-cada fila debe mostrar la misma fruta. Si no, ajuste `PIXEL_DIFF` en `src/data/dedup.py`.""")
+cada fila debe mostrar la misma fruta o la misma sesión de fotos.""")
 nb.code(r'''from src.data import dedup
-paths = capped['abs_path'].tolist()
+paths = [photo(r) for _, r in capped.iterrows()]
+paths = [str(prep.resolve_path(p)) for p in paths]
 rows = []
 for d in (10, 20, 30):
     g = dedup.assign_groups(paths, pixel_diff=d)
@@ -199,7 +224,7 @@ if len(largest):
         picks = members.sample(min(6, len(members)), random_state=SEED)
         for ax in row: ax.axis('off')
         for ax, (_, r) in zip(row, picks.iterrows()):
-            ax.imshow(load_image_rgb(r['abs_path'])); ax.set_title(f"grupo {gid} (n={len(members)})", fontsize=8)
+            ax.imshow(load_image_rgb(photo(r))); ax.set_title(f"grupo {gid} (n={len(members)})", fontsize=8)
     plt.tight_layout(); plt.savefig(FIGURES_DIR / "fase3_grupos.pdf", bbox_inches="tight"); plt.show()''')
 
 nb.md(r"""### 3.1 ¿Cuántas fotos de prueba habrían tenido una gemela en entrenamiento?
@@ -219,7 +244,7 @@ la tasa de ese fallo con y sin corrección sobre una muestra.""")
 nb.code(r'''sample = capped.sample(min(400, len(capped)), random_state=SEED)
 rows = []
 for _, r in sample.iterrows():
-    img = load_image_rgb(r['abs_path'])
+    img = load_image_rgb(photo(r))
     if img is None: continue
     a = segment_fruit(img, fix_polarity=False); b = segment_fruit(img, fix_polarity=True)
     rows.append({'source': r['source'], 'fallback_orig': a.fallback, 'fallback_fix': b.fallback,
