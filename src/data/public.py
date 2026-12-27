@@ -6,6 +6,9 @@ leen de los nombres de las carpetas (inglés o español) y el nombre del conjunt
 como `source`, de modo que los topes por fuente y la evaluación dejando una fuente
 fuera lo tratan igual que a los demás.
 
+Las especies ajenas al proyecto sirven para enseñar y medir "no reconocida"
+(`scan_unknown`). Las copias aumentadas no se usan: repiten fotos que ya están.
+
 Las carpetas que no se pueden interpretar se informan y no se usan: no se adivina una
 etiqueta.
 """
@@ -17,6 +20,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from src.config import SEED
+from src.data.identity import capture_day, is_augmented
 from src.data.io import IMAGE_EXTS
 
 FRUITS = {
@@ -27,7 +32,10 @@ FRUITS = {
 # Otras especies: su presencia impide asignar una de las seis (p. ej. "pineapple").
 OTHER = ("lemon", "limon", "mango", "tomato", "tomate", "potato", "papa", "pineapple", "pina", "grape", "papaya",
          "pear", "pera", "peach", "strawberry", "cucumber", "carrot", "okra", "gourd", "capsicum",
-         "custard", "rose", "wood")
+         "custard", "rose", "wood", "eggplant", "bittermelon", "melon")
+# Especies ajenas reservadas para medir el rechazo; las demás lo enseñan.
+UNKNOWN_TEST = ("tomato", "cucumber", "lemon", "mango", "pear", "peach")
+UNKNOWN_PER_SPECIES = 120
 # El orden importa: "semi fresh" y "unripe" antes que "fresh" y "ripe".
 QUALITY = [
     ("Estándar", ("semifresh", "semirotten", "regular", "medium", "mild", "average", "media")),
@@ -80,12 +88,15 @@ def parse_label(relative: Path) -> tuple[str, str] | None:
 
 def scan_public(base: Path, root: Path) -> pd.DataFrame:
     """Filas [path, quality, fruit, source, abs_path] de todos los conjuntos."""
-    rows, skipped = [], {}
+    rows, skipped, copies = [], {}, 0
     for dataset in sorted(p for p in base.glob("*") if p.is_dir()) if base.exists() else []:
         for img in sorted(dataset.rglob("*")):
             if img.suffix.lower() not in IMAGE_EXTS:
                 continue
             relative = img.relative_to(dataset)
+            if is_augmented(img):
+                copies += 1
+                continue
             label = parse_label(relative)
             if label is None:
                 key = f"{dataset.name}/{relative.parent.as_posix()}"
@@ -93,6 +104,50 @@ def scan_public(base: Path, root: Path) -> pd.DataFrame:
                 continue
             rows.append({"path": str(img.relative_to(root)), "quality": label[1], "fruit": label[0],
                          "source": dataset.name, "abs_path": img.resolve()})
+    if copies:
+        print(f"[public] copias aumentadas, no se usan: {copies}")
     for folder, n in skipped.items():
-        print(f"[public] sin etiqueta utilizable, no se usa: {folder} ({n})")
+        use = "especie ajena, solo para el rechazo" if unknown_species(Path(folder) / "x") else "sin etiqueta utilizable, no se usa"
+        print(f"[public] {use}: {folder} ({n})")
     return pd.DataFrame(rows, columns=["path", "quality", "fruit", "source", "abs_path"])
+
+
+def unknown_species(relative: Path) -> str | None:
+    """Especie ajena que nombran las carpetas, si no nombran ninguna del proyecto."""
+    words = [w for part in relative.parts[:-1] for w in _words(part)]
+    if any(w.startswith(EXCLUDED_DIRS) for w in words):
+        return None
+    return next((o for o in OTHER if _has(words, (o,))), None)
+
+
+def scan_unknown(base: Path, root: Path, limit: int = UNKNOWN_PER_SPECIES) -> pd.DataFrame:
+    """Filas [path, species, part] de especies ajenas; `limit` por especie, repartidas
+    entre carpetas y días para no llenar el cupo con una sola fruta."""
+    rows = []
+    for dataset in sorted(p for p in base.glob("*") if p.is_dir()) if base.exists() else []:
+        for img in sorted(dataset.rglob("*")):
+            if img.suffix.lower() not in IMAGE_EXTS or is_augmented(img):
+                continue
+            species = unknown_species(img.relative_to(dataset))
+            if species:
+                rows.append({"path": str(img.relative_to(root)), "species": species,
+                             "part": "test" if species in UNKNOWN_TEST else "train",
+                             "session": f"{img.parent.name}|{capture_day(img)}"})
+    df = pd.DataFrame(rows, columns=["path", "species", "part", "session"])
+    df = df.sample(frac=1, random_state=SEED)
+    df["turn"] = df.groupby(["species", "session"]).cumcount()
+    df = df.sort_values("turn", kind="stable").groupby("species").head(limit)
+    return df.sort_values(["species", "path"])[["path", "species", "part"]].reset_index(drop=True)
+
+
+def clean_unknown(base: Path, root: Path, report: Path) -> pd.DataFrame:
+    """`scan_unknown` con la fruta aislada (`abs_path`). La fruta conocida se ve sobre blanco:
+    con el fondo original, el modelo rechazaría por la tela y no por la especie."""
+    df = scan_unknown(base, root)
+    if df.empty or not report.exists():
+        return df.iloc[:0].assign(abs_path=None)
+    table = pd.read_csv(report).drop_duplicates("source", keep="last").set_index("source")
+    keys = df["path"].str.replace("\\", "/", regex=False)
+    ok = keys.isin(table.index[table["ok"] == 1])
+    df = df[ok].reset_index(drop=True)
+    return df.assign(abs_path=[root / table.at[k, "clean"] for k in keys[ok]])

@@ -14,9 +14,10 @@
 | Mano y fondo | Segmentador preentrenado (YOLOE) que conserva solo la fruta, sobre blanco; se descartan las tapadas, borrosas o con menos de 64 px | `data/clean/report.csv` y hojas en `data/clean/review/` |
 | Muesca del dedo | Relleno si es pequeña y muescas aleatorias en las tres clases al entrenar | Control de silueta (notebook 4) |
 | Conjuntos públicos | Se añaden en `data/public/`; cada uno es una fuente. Madurez no se convierte en calidad | Leave-one-source-out (notebook 5) |
+| Seguimiento de una fruta | AgriFreshNET repite las mismas frutas durante semanas: solo entrena, salvo los bananos de enero de 2026, separados 50 días de los demás (duran 13 como máximo), que van a prueba | `FOLLOW_UP_SOURCES` y `tests/test_identity.py` |
 | Escala ordinal | La CNN usa umbrales acumulados; los modelos clásicos, proyección unimodal | Notebook 5, sección 4.3 |
 | Red neuronal | CNN simple, residual y MobileNetV2 ajustada; elige validación con tres semillas | `cnn_candidates_val.csv` |
-| Frutas ajenas | Clase "otra" entrenada con Fruits-360 y umbral en validación; sin calidad si no se reconoce | `fruit_rejection.csv`, con especies no vistas |
+| Frutas ajenas | Clase "otra" entrenada con Fruits-360 y especies de AgriFreshNET tomadas con celular, y umbral en validación; sin calidad si no se reconoce | `fruit_rejection.csv`, con especies no vistas |
 | Variedades incompletas | Si una fruta y color no tiene al menos 10 frutas de cada calidad en entrenamiento, se pide revisión | `support.json` |
 | Revisión humana | Umbral con error máximo certificado; la persona revisa solo el resto | Notebook 5, sección 5.2 |
 | Tamaño | Terciles globales y por fruta sobre train; centímetros solo con medidas de referencia | Notebooks 3 y 5 |

@@ -101,3 +101,27 @@ def test_limit_per_group_prefers_originals():
     df = pd.DataFrame({"abs_path": [f"a_aug_{i}.jpg" for i in range(30)] + ["a.jpg"], "group_id": 1})
     out = prep.limit_per_group(df, 5)
     assert len(out) == 5 and "a.jpg" in set(out["abs_path"])
+
+
+def test_follow_up_source_only_trains_except_new_season():
+    def row(source, fruit, day, i, group):
+        return {"abs_path": f"IMG_{day}_{i:06d}.jpg", "fruit": fruit, "quality": "Estándar",
+                "source": source, "group_id": group}
+    rows = [row("agrifreshnet", "Banana", day, i, g) for g, day in enumerate(("20251105", "20251106", "20260121"))
+            for i in range(3)]
+    rows += [row("agrifreshnet", "Orange", "20260128", i, 3) for i in range(3)]
+    rows += [row("kaggle", "Banana", "20190101", i, 10 + i) for i in range(12)]
+    out = prep.grouped_split(pd.DataFrame(rows))
+    follow = out[out["source"] == "agrifreshnet"]
+    assert set(follow.loc[follow["split"] == "test", "abs_path"].str[4:12]) == {"20260121"}
+    train = follow[follow["split"] == "train"]
+    assert train.groupby("fruit")["cv_group"].nunique().eq(1).all()
+    assert train.loc[train["fruit"] == "Banana", "group_id"].nunique() == 2
+    assert (out.groupby("group_id")["split"].nunique() == 1).all()
+    assert out.loc[out["source"] == "kaggle", "split"].nunique() == 3
+
+
+def test_follow_up_groups_are_daily_sessions():
+    df = pd.DataFrame({"abs_path": [f"IMG_2025110{d}_{i:02d}0000.jpg" for d in (4, 5) for i in range(3)],
+                       "source": "agrifreshnet", "fruit": "Banana", "quality": "Premium", "captured_at": None})
+    assert list(prep.group_images(df)) == [0, 0, 0, 1, 1, 1]

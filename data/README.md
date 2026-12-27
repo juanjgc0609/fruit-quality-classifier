@@ -56,6 +56,15 @@ Protocolo para nuevas capturas: fruta aislada sobre fondo simple, luz natural di
 | Fruits fresh and rotten for classification | Fresh, Rotten (manzana, banano, naranja) | <https://www.kaggle.com/datasets/sriramr/fruits-fresh-and-rotten-for-classification> |
 | Fresh and Stale Images of Fruits and Vegetables | Fresh, Stale | <https://www.kaggle.com/datasets/raghavrpotdar/fresh-and-stale-images-of-fruits-and-vegetables> |
 
+**AgriFreshNET** (Risdin et al., 2026, CC BY 4.0). `Processed Data.zip` se descomprime en
+`data/public/agrifreshnet/`. Contiene 14 160 imágenes de ocho especies, de las que 8943 son
+copias aumentadas (`aug_N_...`) que no se usan. Quedan 785 naranjas y 677 bananos originales en
+los tres niveles. De tomate, pepino, papaya, piña, berenjena y melón amargo se toman 120 fotos
+de cada una para enseñar y medir "no reconocida". Las etiquetas son del autor según días desde
+la cosecha, no según defectos: un banano *semi fresh* tiene bastantes manchas. Las naranjas
+son verdes, distintas de las que se venden en Cali. Las mismas frutas se fotografían durante
+semanas; ver la partición en el notebook 3.
+
 El más útil es el que trae las tres clases: rompe la relación entre fuente y calidad que
 existe cuando casi todo Estándar viene de un solo origen. Los nombres de carpeta se leen con
 `src/data/public.py`; lo que no se puede interpretar se informa y no se usa. Verifique la

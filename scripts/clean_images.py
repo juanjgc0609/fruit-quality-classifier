@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.config import CLEAN_DIR, CLEAN_REPORT, EXTERNAL_DIR, PROJECT_ROOT, PUBLIC_DIR, RAW_DIR  # noqa: E402
 from src.data.io import IMAGE_EXTS, imread, imwrite  # noqa: E402
-from src.data.public import scan_public  # noqa: E402
+from src.data.public import scan_public, scan_unknown  # noqa: E402
 from src.data.isolate import WEIGHTS, FruitIsolator  # noqa: E402
 
 FIELDS = ["source", "ok", "reason", "confidence", "occluded", "sharpness",
@@ -40,6 +40,8 @@ def images(limit: int | None):
             yield from files[:limit]
     public = scan_public(PUBLIC_DIR, PROJECT_ROOT)
     for _, group in public.groupby(["source", "fruit", "quality"]):
+        yield from (PROJECT_ROOT / p for p in group["path"].head(limit or len(group)))
+    for _, group in scan_unknown(PUBLIC_DIR, PROJECT_ROOT).groupby("species"):
         yield from (PROJECT_ROOT / p for p in group["path"].head(limit or len(group)))
 
 

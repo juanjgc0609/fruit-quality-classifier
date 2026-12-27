@@ -94,6 +94,10 @@ MAX_PER_GROUP: int = 20
 # Margen entre particiones: en val, test y externa no se usan fotos tomadas a menos
 # de estos segundos de una foto de otra partición.
 PURGE_SECONDS: float = 30.0
+# Conjuntos que fotografían las mismas frutas durante días. Solo entrenan, salvo las
+# fotos desde la fecha indicada: están separadas de las anteriores por más días de los
+# que dura la fruta, así que son otros ejemplares y se usan como prueba.
+FOLLOW_UP_SOURCES: dict[str, dict[str, str]] = {"agrifreshnet": {"Banana": "20260101"}}
 
 # Split estratificado por calidad.
 TRAIN_RATIO: float = 0.70

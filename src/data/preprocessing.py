@@ -32,13 +32,14 @@ from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
 from src.data.audit import audit, capture_time
 from src.data.dedup import assign_groups
-from src.data.identity import capture_family, identity_key, is_augmented, is_third_party
+from src.data.identity import capture_day, capture_family, identity_key, is_augmented, is_third_party
 from src.data.io import HEIF_EXTS, IMAGE_EXTS, imwrite
 from src.config import (
     CAP_MIXED_PER_FRUIT_QUALITY,
     CAP_PER_FRUIT_QUALITY,
     CAP_PER_FRUIT_QUALITY_SOURCE,
     CLEAN_REPORT,
+    FOLLOW_UP_SOURCES,
     MAX_PER_GROUP,
     PURGE_SECONDS,
     STABLE_SPLIT,
@@ -225,6 +226,34 @@ def stratified_split(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def grouped_split(df: pd.DataFrame, external_ratio: float = 0.0) -> pd.DataFrame:
+    """Split por grupo de las fuentes corrientes, más las de seguimiento.
+
+    Las de `FOLLOW_UP_SOURCES` repiten las mismas frutas durante semanas: solo entrenan,
+    salvo la temporada posterior de otros ejemplares, que va a prueba. `group_id` sigue
+    siendo la sesión, que es lo que pesa al entrenar; `cv_group` une todas las sesiones de
+    una fruta para que la validación cruzada tampoco las reparta.
+    """
+    follow = df["source"].isin(FOLLOW_UP_SOURCES) if "source" in df else pd.Series(False, df.index)
+    if not follow.any():
+        return _split_by_group(df, external_ratio).assign(cv_group=lambda d: d["group_id"])
+    base = _split_by_group(df[~follow], external_ratio) if (~follow).any() else df[~follow].assign(split=None)
+    extra = df[follow].copy()
+    since = [FOLLOW_UP_SOURCES[s].get(f, "99999999") for s, f in zip(extra["source"], extra["fruit"])]
+    days = [capture_day(p) or "" for p in extra["abs_path"]]
+    extra["split"] = np.where([d >= c for d, c in zip(days, since)], "test", "train")
+    # Un parecido con otra fuente o con la otra temporada se resuelve a favor de la evaluación limpia.
+    extra = extra[~extra["group_id"].isin(base["group_id"])]
+    spans = extra.groupby("group_id")["split"].transform("nunique")
+    extra = extra[spans == 1]
+    out = pd.concat([base, extra]).sort_index()
+    out["cv_group"] = out["group_id"]
+    train = out["source"].isin(FOLLOW_UP_SOURCES) & out["split"].eq("train")
+    out.loc[train, "cv_group"] = (out[train].groupby(["source", "fruit"]).ngroup()
+                                  + int(df["group_id"].max()) + 1)
+    return out
+
+
+def _split_by_group(df: pd.DataFrame, external_ratio: float = 0.0) -> pd.DataFrame:
     """Split 70/15/15 POR GRUPO (anti-fuga) y estratificado por fruta y calidad.
 
     Cada `group_id` (conjunto de casi-duplicados) se asigna **entero** a una sola
@@ -393,7 +422,9 @@ def group_images(df: pd.DataFrame):
     times = [None if pd.isna(t) else t for t in df["captured_at"]]
     # La calidad también separa: `banana_001` de Regular y de Bad son frutas distintas.
     folders = (df["source"] + "|" + df["fruit"] + "|" + df["quality"]).tolist()
-    keys = [f"{folder}|{identity_key(p)}" for folder, p in zip(folders, df["abs_path"])]
+    # En los conjuntos de seguimiento la unidad es la sesión: un día por carpeta.
+    keys = [f"{folder}|{capture_day(p) if s in FOLLOW_UP_SOURCES else identity_key(p)}"
+            for folder, s, p in zip(folders, df["source"], df["abs_path"])]
     return assign_groups(df["abs_path"].tolist(), times=times, folders=folders,
                          blocks=df["fruit"].tolist(), keys=keys)
 
@@ -530,10 +561,11 @@ def build_manifests(with_size: bool = True) -> pd.DataFrame:
 
     # Guardar un manifest por split con la ruta relativa original (portable).
     cols = ["path", "quality", "quality_idx", "fruit", "source", "size",
-            "diameter_norm", "group_id", "split", "original"]
+            "diameter_norm", "group_id", "cv_group", "split", "original"]
     if "original" not in df:
         df["original"] = df["path"]
     df["original"] = df["original"].fillna(df["path"])
+    df["cv_group"] = df["cv_group"].fillna(df["group_id"]).astype(int)
     for split in ("train", "val", "test", "external"):
         sub = df.loc[df["split"] == split, cols]
         sub.to_csv(PROCESSED_DIR / f"manifest_{split}.csv", index=False)

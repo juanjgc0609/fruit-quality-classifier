@@ -17,9 +17,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-_AUG_PREFIX = re.compile(r"^(?:(?:rotated_by_\d+|saltandpepper|translation|vertical_flip|flip)_)+", re.I)
+_AUG_PREFIX = re.compile(r"^(?:(?:aug_\d+|rotated_by_\d+|saltandpepper|translation|vertical_flip|flip)_)+", re.I)
 _VIDEO_FRAME = re.compile(r"^foto_\d+$", re.I)
 _OLD_CAMERA = re.compile(r"^IMG_20(?:1\d|2[0-5])\d{4}_\d{6}")
+_DAY = re.compile(r"IMG[-_](20\d{6})", re.I)
 _AUG_SUFFIX = re.compile(r"_aug_?\d+$", re.I)
 _OBJECT_SHOT = re.compile(r"^([A-Za-zñÑ]+)_(\d{3})_(\d{3})$")
 _OBJECT = re.compile(r"^([A-Za-zñÑ]+)_(\d{3})$")
@@ -33,6 +34,12 @@ def is_augmented(name) -> bool:
     stem = Path(str(name)).stem
     return bool(_AUG_PREFIX.search(stem) or _AUG_SUFFIX.search(stem)
                 or _OBJECT_SHOT.match(stem) or _CAPTURE_CROP.match(stem))
+
+
+def capture_day(name) -> str | None:
+    """Fecha AAAAMMDD de los nombres `IMG_20251104_...` e `IMG-20251104-WA0001`."""
+    found = _DAY.search(Path(str(name)).stem)
+    return found.group(1) if found else None
 
 
 def identity_key(name) -> str:

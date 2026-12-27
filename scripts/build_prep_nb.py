@@ -174,7 +174,14 @@ De cada grupo entran como máximo 20 fotos. La partición se hace **por grupo**,
 por fruta y calidad. Después se retiran de validación, prueba y externa las fotos tomadas a
 menos de 30 s de otra partición, por si una fruta siguió después de una pausa. Las copias
 aumentadas solo entrenan. Una parte de los grupos formados solo por
-fotos propias se aparta como **prueba externa**, que ningún modelo ve.""")
+fotos propias se aparta como **prueba externa**, que ningún modelo ve.
+
+AgriFreshNET fotografía **las mismas frutas día tras día** (bananos del 2 de noviembre al 1 de
+diciembre y del 20 al 28 de enero). Agrupar por ráfagas no basta: el mismo banano del lunes y
+del martes caería en particiones distintas. Por eso ese conjunto solo entrena, con una fruta
+por grupo en la validación cruzada. La excepción son los bananos de enero: hay 50 días de
+separación y en ese conjunto un banano dura como máximo 13, así que son otros ejemplares y
+van a prueba.""")
 nb.code(r'''from src.config import OWN_EXTERNAL_RATIO
 capped = capped.copy()
 print(f"{len(capped)} imágenes -> {capped['group_id'].nunique()} grupos")
