@@ -150,7 +150,7 @@ grupos = casi-duplicados): una CV aleatoria dejaría ráfagas de la misma fruta 
 lados y sobrestimaría la puntuación con la que se elige. Se ajusta sobre el train
 **sin** recortes de Mixed (etiquetas limpias); el efecto de Mixed se evalúa aparte (§4).""")
 nb.code(r'''base = ~is_mix
-Xb, yb, gb = Xtr[base], ytr[base], m_tr.loc[base, 'group_id'].values
+Xb, yb, gb = Xtr[base], ytr[base], m_tr.loc[base, 'cv_group'].values
 wb = compute_sample_weight('balanced', yb)
 
 if SMOKE:
@@ -348,9 +348,13 @@ usaron para entrenar** (limón, pera, tomate, mango...). El control son variedad
 de otro conjunto, como la manzana verde Granny Smith, que tampoco se usa para entrenar: si
 se rechazara, el modelo estaría detectando el cambio de cámara y no la especie.
 
+A las especies de Fruits-360, fotografiadas en estudio, se suman las de `data/public/`, tomadas
+con celular y aisladas con el mismo segmentador que usa la aplicación.
+
 Los datos se preparan con `python scripts/get_unknown_fruits.py`.""")
-nb.code(r'''from src.config import DATA_DIR
+nb.code(r'''from src.config import CLEAN_REPORT, DATA_DIR, PROJECT_ROOT, PUBLIC_DIR
 from src.data.io import IMAGE_EXTS
+from src.data.public import clean_unknown
 from src.models.fruit_id import Embedder, FruitRecognizer
 embed = Embedder(weights=None if SMOKE else 'imagenet')
 load_all = lambda paths: embed(load_image_rgb(p) for p in paths)
@@ -361,6 +365,12 @@ UNK = DATA_DIR / "external_unknown"
 def folder(name):
     return sorted(p for p in (UNK / name).rglob('*') if p.suffix.lower() in IMAGE_EXTS) if (UNK / name).exists() else []
 unk_tr, unk_te, seen_other, known_tr = (folder(n) for n in ('train', 'test', 'conocidas_test', 'conocidas_train'))
+species = {p: p.parent.name for p in unk_te}
+phone = clean_unknown(PUBLIC_DIR, PROJECT_ROOT, CLEAN_REPORT)
+print("Especies ajenas con celular:", phone.groupby(['part', 'species']).size().to_dict() or "ninguna")
+unk_tr = unk_tr + list(phone.loc[phone['part'] == 'train', 'abs_path'])
+unk_te = unk_te + list(phone.loc[phone['part'] == 'test', 'abs_path'])
+species.update({p: f"{s} (celular)" for p, s in zip(phone['abs_path'], phone['species'])})
 Ztest = load_all(m_te['abs_path'])
 Zutr, Zute, Zso = (load_all(f) if f else None for f in (unk_tr, unk_te, seen_other))
 candidates = {'solo umbral': FruitRecognizer(embed).fit(Ztr, rows_tr['fruit'])}
@@ -385,7 +395,7 @@ report.to_csv(MODELS_DIR / "fruit_rejection.csv", index=False)
 best_rec = candidates.get('clase otra + umbral', candidates['solo umbral'])
 if Zute is not None:
     f_u, c_u = best_rec.scores(Zute)
-    by_species = pd.DataFrame({'especie': [p.parent.name for p in unk_te], 'rechazada': c_u < best_rec.threshold, 'se parece a': f_u})
+    by_species = pd.DataFrame({'especie': [species[p] for p in unk_te], 'rechazada': c_u < best_rec.threshold, 'se parece a': f_u})
     print(by_species.groupby('especie').agg(n=('rechazada', 'size'), rechazo=('rechazada', 'mean'),
           parecida=('se parece a', lambda s: s.mode().iat[0])).round(2).to_string())
 else:
@@ -526,4 +536,4 @@ nb.md(r"""## Resumen
 
 **Siguiente:** Fase 4 (parte B) — CNN.""")
 
-nb.write(OUT, timeout=14400)
+nb.write(OUT, timeout=43200)
