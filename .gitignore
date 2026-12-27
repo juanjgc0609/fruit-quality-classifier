@@ -70,3 +70,6 @@ mobileclip_blt.ts
 data/public/
 data/external_unknown/
 models/segmenter/
+
+# Registro de run_all.py
+reports/run.log

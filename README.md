@@ -58,7 +58,7 @@ pip install -r requirements-dev.txt                                    # pytest
 4. **Aplicación:** `streamlit run src/app/app.py` (requiere los modelos del paso 2).
 5. **Clasificar una carpeta:** `python scripts/predict.py CARPETA --out resultados.csv`.
    **Latencia:** `python scripts/benchmark_inference.py --images 200`.
-6. **Todo en orden:** `python scripts/run_all.py` ejecuta las fases 2 a 6, guarda las salidas en los notebooks y exporta figuras y cifras a `reports/figures/`.
+6. **Todo en orden:** doble clic en `ejecutar_todo.bat` (Windows) o `python scripts/run_all.py --clean` aísla la fruta en las imágenes nuevas y ejecuta las fases 2 a 6, guarda las salidas en los notebooks y exporta figuras y cifras a `reports/figures/`.
 7. **Informe:** `cd reports/final && latexmk -pdf informe.tex` (ver `reports/final/README.md`).
 
 Semilla global: `SEED = 42` (`src/config.py`). Los notebooks se generan con los scripts de `scripts/build_*_nb.py`.
