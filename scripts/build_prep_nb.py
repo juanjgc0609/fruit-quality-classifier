@@ -450,4 +450,4 @@ relativo al encuadre.
 
 **Siguiente:** Fase 4 — Modelado.""")
 
-nb.write(OUT)
+nb.write(OUT, timeout=21600)

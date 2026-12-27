@@ -336,4 +336,4 @@ M("""## 10. Conclusiones  decisiones para Fase 3
 
  **Siguiente:** Fase 3 — Preparación.""")
 
-nb.write(OUT, timeout=2400)
+nb.write(OUT, timeout=21600)
